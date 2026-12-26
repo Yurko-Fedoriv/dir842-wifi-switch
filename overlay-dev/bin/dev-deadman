@@ -1,0 +1,6 @@
+#!/bin/sh
+# Test builds only: restart, which leads to recovery (see dev-once), unless someone keeps creating /var/run/alive:
+# first within 5 minutes of boot, then every 2 minutes (tools/wait-router.sh does the first).
+sleep 300
+while [ -f /var/run/alive ]; do rm /var/run/alive; sleep 120; done
+reboot -f

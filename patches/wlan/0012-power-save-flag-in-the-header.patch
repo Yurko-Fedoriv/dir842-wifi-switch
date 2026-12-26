@@ -1,0 +1,38 @@
+--- a/8192cd_tx.c
++++ b/8192cd_tx.c
+@@ -8110,6 +8110,17 @@
+ #endif
+ 		);
+ 
++#ifdef CLIENT_MODE
++	// Before the header is written back to memory.  This used pdescinfo->pframe, which is the sk_buff itself when header
++	// and data share one descriptor, so it changed the sk_buff.
++	if (OPMODE & WIFI_STATION_STATE) {
++		if (priv->ps_state)
++			SetPwrMgt(txcfg->phdr);
++		else
++			ClearPwrMgt(txcfg->phdr);
++	}
++#endif
++
+ 	pdesc->Dword9 = 0;
+ 	pdesc->Dword9 |= set_desc((GetSequence(txcfg->phdr) & TXdesc_92E_TX_SeqMask)  << TXdesc_92E_TX_SeqSHIFT);	
+ 
+@@ -8191,17 +8202,6 @@
+ #endif
+ 	}
+ 
+-#ifdef CLIENT_MODE
+-	if (OPMODE & WIFI_STATION_STATE) {
+-		if (GetFrameSubType(pdescinfo->pframe) == WIFI_PSPOLL)
+-			pdesc->Dword1 |= set_desc(TX_NAVUSEHDR);
+-
+-		if (priv->ps_state)
+-			SetPwrMgt(pdescinfo->pframe);
+-		else
+-			ClearPwrMgt(pdescinfo->pframe);
+-	}
+-#endif
+ 
+ 	pfrst_dma_desc = dma_txhead[*tx_head];
+ /*

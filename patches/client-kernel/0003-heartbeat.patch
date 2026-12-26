@@ -1,0 +1,107 @@
+--- a/arch/rlx/kernel/rlx-cevt.c
++++ b/arch/rlx/kernel/rlx-cevt.c
+@@ -144,6 +144,88 @@
+ 	.event_handler	= rlx_timer_event_handler,
+ };
+ 
++/*
++ * Heartbeat: "echo SECONDS > /proc/heartbeat" promises another write within that time (0 = stop watching). If it does
++ * not come, user space no longer runs: log where the CPU is, a few times, then restart. The stock watchdog misses this,
++ * because the kernel feeds it itself and the WLAN driver switches it off while it starts.
++ */
++#include <linux/proc_fs.h>
++#include <linux/ptrace.h>
++#include <linux/sched.h>
++#include <asm/irq_regs.h>
++#include <asm/uaccess.h>
++
++/*
++ * Before a restart that skips the normal shutdown: hold both radios in reset, or they may go on accessing memory, and
++ * reset the Ethernet switch, a separate chip that the bootloader needs in working order for its recovery page.
++ */
++static void quiesce_devices(void)
++{
++#ifdef CONFIG_RTL_8367R_SUPPORT
++	extern void rtl8367rb_reset(void);
++#endif
++	REG32(0xb8000010) &= ~(1 << 26);	/* slot 0 reset */
++	REG32(0xb800350c) &= ~(1 << 2);		/* slot 1 reset: port B bit 2 */
++#ifdef CONFIG_RTL_8367R_SUPPORT
++	rtl8367rb_reset();
++#endif
++}
++
++static unsigned long heartbeat_deadline;	/* in jiffies, 0 = off */
++
++static void heartbeat_check(void)
++{
++	extern char _text[], _end[];
++	static int reports;
++	struct pt_regs *regs = get_irq_regs();
++	unsigned long *sp, *end;
++	int n = 0;
++
++	if (!heartbeat_deadline || time_before(jiffies, heartbeat_deadline))
++		return;
++	if (reports++ < 5) {
++		heartbeat_deadline = (jiffies + HZ / 2) | 1;
++		panic_printk("heartbeat lost: %s[%d] preempt=%x\n", current->comm, current->pid, preempt_count());
++		if (!regs)
++			return;
++		show_regs(regs);
++		/* no symbols or frame pointers here: list whatever looks like a code address */
++		sp = (unsigned long *)regs->regs[29];
++		end = (unsigned long *)(((unsigned long)sp | (THREAD_SIZE - 1)) + 1);
++		for (; sp < end && n < 48; sp++)
++			if (*sp >= (unsigned long)_text && *sp < (unsigned long)_end && (*sp & 3) != 2)
++				panic_printk("%08lx%c", *sp, ++n % 8 ? ' ' : '\n');
++		panic_printk("\n");
++		return;
++	}
++	local_irq_disable();
++	quiesce_devices();
++	*(volatile unsigned long *)(0xB800311c) = 0;	/* watchdog on, and nobody feeds it any more */
++	for (;;);
++}
++
++static int heartbeat_write(struct file *file, const char *buffer, unsigned long count, void *data)
++{
++	char tmp[8] = "";
++	unsigned long secs;
++
++	if (count >= sizeof(tmp) || copy_from_user(tmp, buffer, count))
++		return -EFAULT;
++	secs = simple_strtoul(tmp, NULL, 10);
++	heartbeat_deadline = secs ? (jiffies + secs * HZ) | 1 : 0;
++	return count;
++}
++
++static int __init heartbeat_init(void)
++{
++	struct proc_dir_entry *e = create_proc_entry("heartbeat", 0200, NULL);
++
++	if (e)
++		e->write_proc = heartbeat_write;
++	return 0;
++}
++late_initcall(heartbeat_init);
++
+ static irqreturn_t rlx_timer_interrupt(int irq, void *dev_id)
+ {
+ 	struct clock_event_device *cd = &rlx_clockevent;
+@@ -184,6 +266,7 @@
+ #endif
+ #endif
+ 		local_irq_disable();
++		quiesce_devices();
+ #ifdef CONFIG_RTL_8198B
+ 		REG32(BSP_WDTCTRLR) = BSP_WDT_ENABLE;
+ #else
+@@ -229,6 +312,7 @@
+     	bsp_timer_ack();
+ 
+ 	cd->event_handler(cd);
++	heartbeat_check();
+ 	return IRQ_HANDLED;
+ }
+ 

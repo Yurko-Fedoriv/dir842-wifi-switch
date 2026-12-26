@@ -1,0 +1,433 @@
+--- a/include/linux/pf.h
++++ b/include/linux/pf.h
+@@ -0,0 +1,6 @@
++#ifndef PF_H
++#define PF_H
++struct pf_frame { unsigned int s[3], outer[3]; };
++extern void pf_enter(struct pf_frame *f);
++extern void pf_exit(struct pf_frame *f, unsigned int key);
++#endif
+--- a/kernel/pf.c
++++ b/kernel/pf.c
+@@ -0,0 +1,46 @@
++/* /proc/pf: working and waiting cycles per stage (test kernels only) */
++#include <linux/module.h>
++#include <linux/proc_fs.h>
++#include <linux/kernel.h>
++#include <linux/pf.h>
++#define N 48
++static struct { unsigned int key, n; unsigned long long c[3]; } t[N];
++static unsigned int nested[3]; static int run;
++static inline void rd3(unsigned int *v)
++{
++	unsigned int s, a, b, c;
++	__asm__ __volatile__("mfc0 %0,$12\n\tnop\n\tnop\n\tor %0,%0,%4\n\tmtc0 %0,$12\n\tnop\n\tnop\n\tnop\n\tmfc3 %1,$8\n\tnop\n\tmfc3 %2,$10\n\tnop\n\tmfc3 %3,$12\n\tnop" : "=&r"(s), "=&r"(a), "=&r"(b), "=&r"(c) : "r"(0x80000000));
++	v[0] = a; v[1] = b; v[2] = c;
++}
++void pf_enter(struct pf_frame *f)
++{
++	unsigned long flags; int i;
++	if (!run) { f->s[0] = f->s[1] = f->s[2] = 0; f->outer[0] = 0xffffffff; return; }
++	local_irq_save(flags); for (i = 0; i < 3; i++) { f->outer[i] = nested[i]; nested[i] = 0; } rd3(f->s); local_irq_restore(flags);
++}
++void pf_exit(struct pf_frame *f, unsigned int key)
++{
++	unsigned long flags; unsigned int e[3]; int i, k;
++	if (!run || f->outer[0] == 0xffffffff) return;
++	local_irq_save(flags); rd3(e);
++	for (k = 0; k < N && t[k].n && t[k].key != key; k++) ;
++	if (k < N) { t[k].key = key; t[k].n++; }
++	for (i = 0; i < 3; i++) { unsigned int d = e[i] - f->s[i]; if (k < N) t[k].c[i] += d - nested[i]; nested[i] = f->outer[i] + d; }
++	local_irq_restore(flags);
++}
++EXPORT_SYMBOL(pf_enter); EXPORT_SYMBOL(pf_exit);
++static int rdp(char *page, char **start, off_t off, int count, int *eof, void *data)
++{
++	int k, n = 0; run = 0;
++	for (k = 0; k < N && t[k].n && n < 3900; k++) n += sprintf(page + n, "%x %u %llu %llu %llu\n", t[k].key, t[k].n, t[k].c[0], t[k].c[1], t[k].c[2]);
++	*eof = 1; return n;
++}
++static int wrp(struct file *f, const char __user *b, unsigned long n, void *d)
++{
++	unsigned long flags; run = 0; memset(t, 0, sizeof(t)); nested[0] = nested[1] = nested[2] = 0;
++	local_irq_save(flags);
++	__asm__ __volatile__("mfc0 $8,$12\n\tnop\n\tnop\n\tor $8,$8,%1\n\tmtc0 $8,$12\n\tnop\n\tnop\n\tnop\n\tctc3 $0,$0\n\tnop\n\tnop\n\tctc3 %0,$0\n\tnop\n\tnop" : : "r"(0x17 | 0x18 << 8 | 0x19 << 16), "r"(0x80000000) : "$8");
++	run = 1; local_irq_restore(flags); return n;
++}
++static int __init pf_init(void) { struct proc_dir_entry *p = create_proc_entry("pf", 0600, NULL); if (p) { p->read_proc = rdp; p->write_proc = wrp; } return 0; }
++late_initcall(pf_init);
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -138,3 +138,5 @@
+ targets += timeconst.h
+ $(obj)/timeconst.h: $(src)/timeconst.pl FORCE
+ 	$(call if_changed,timeconst)
++
++obj-y += pf.o
+--- a/kernel/softirq.c
++++ b/kernel/softirq.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/pf.h>
+ #include <linux/kernel_stat.h>
+ #include <linux/interrupt.h>
+ #include <linux/init.h>
+@@ -421,7 +422,7 @@
+ 			if (!atomic_read(&t->count)) {
+ 				if (!test_and_clear_bit(TASKLET_STATE_SCHED, &t->state))
+ 					BUG();
+-				t->func(t->data);
++				{ struct pf_frame f; pf_enter(&f); t->func(t->data); pf_exit(&f, (unsigned int)t->func); }
+ 				tasklet_unlock(t);
+ 				continue;
+ 			}
+@@ -456,7 +457,7 @@
+ 			if (!atomic_read(&t->count)) {
+ 				if (!test_and_clear_bit(TASKLET_STATE_SCHED, &t->state))
+ 					BUG();
+-				t->func(t->data);
++				{ struct pf_frame f; pf_enter(&f); t->func(t->data); pf_exit(&f, (unsigned int)t->func); }
+ 				tasklet_unlock(t);
+ 				continue;
+ 			}
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -89,6 +89,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/if_ether.h>
+ #include <linux/netdevice.h>
++#include <linux/pf.h>
+ #include <linux/etherdevice.h>
+ #include <linux/ethtool.h>
+ #include <linux/notifier.h>
+@@ -1747,7 +1748,7 @@
+ 				goto gso;
+ 		}
+ 
+-		rc = ops->ndo_start_xmit(skb, dev);
++		{ struct pf_frame f; pf_enter(&f); rc = ops->ndo_start_xmit(skb, dev); pf_exit(&f, 9); }
+ 		/*
+ 		 * TODO: if skb_orphan() was called by
+ 		 * dev->hard_start_xmit() (for example, the unmodified
+@@ -2346,8 +2347,14 @@
+  *	NET_RX_SUCCESS: no congestion
+  *	NET_RX_DROP: packet was dropped
+  */
++#include <linux/pf.h>
++int netif_receive_skb_body(struct sk_buff *skb);
+ int netif_receive_skb(struct sk_buff *skb)
+ {
++struct pf_frame f; int r; pf_enter(&f); r = netif_receive_skb_body(skb); pf_exit(&f, 10); return r;
++}
++int netif_receive_skb_body(struct sk_buff *skb)
++{
+ 	struct packet_type *ptype, *pt_prev;
+ 	struct net_device *orig_dev;
+ 	struct net_device *null_or_orig;
+@@ -2428,7 +2435,7 @@
+ ncls:
+ #endif
+ 
+-	skb = handle_bridge(skb, &pt_prev, &ret, orig_dev);
++	{ struct pf_frame f; pf_enter(&f); skb = handle_bridge(skb, &pt_prev, &ret, orig_dev); pf_exit(&f, 7); }
+ 	if (!skb)
+ 		goto out;
+ 	skb = handle_macvlan(skb, &pt_prev, &ret, orig_dev);
+--- a/net/rtl/fastpath/fastpath_common.c
++++ b/net/rtl/fastpath/fastpath_common.c
+@@ -1,3 +1,4 @@
++#include <linux/pf.h>
+ #if !defined(CONFIG_RTK_VLAN_SUPPORT)
+ #include <net/rtl/rtl_types.h>
+ #endif
+@@ -1839,7 +1840,7 @@
+ #endif
+ #endif
+ 
+-	ret = enter_fast_path((void*)skb);
++	{ struct pf_frame f; pf_enter(&f); ret = enter_fast_path((void*)skb); pf_exit(&f, 6); }
+ 
+ #if 0
+ 	if(ret != NET_RX_DROP)
+--- a/arch/rlx/mm/cache-rlx.c
++++ b/arch/rlx/mm/cache-rlx.c
+@@ -1,3 +1,4 @@
++#include <linux/pf.h>
+ /*
+  * Realtek Semiconductor Corp.
+  *
+@@ -768,9 +769,11 @@
+ {
+ 	/* Catch bad driver code */
+ 	BUG_ON(size == 0);
++	{ struct pf_frame f; pf_enter(&f);
+ 
+ 	iob();
+     rlx_dcache_flush_range(start, start + size);
++	pf_exit(&f, 8); }
+ }
+ 
+ void __cpuinit rlx_cache_init(void)
+--- a/arch/rlx/include/asm/irq.h
++++ b/arch/rlx/include/asm/irq.h
+@@ -23,10 +23,11 @@
+  * Ideally there should be away to get this into kernel/irq/handle.c to
+  * avoid the overhead of a call for just a tiny function ...
+  */
++#include <linux/pf.h>
+ #define do_IRQ(irq)							\
+ do {									\
+ 	irq_enter();							\
+-	generic_handle_irq(irq);					\
++	{ struct pf_frame pf; pf_enter(&pf); generic_handle_irq(irq); pf_exit(&pf, 100 + (irq)); }	\
+ 	irq_exit();							\
+ } while (0)
+ 
+--- a/drivers/net/wireless/rtl8192cd/8192cd_tx.c
++++ b/drivers/net/wireless/rtl8192cd/8192cd_tx.c
+@@ -6656,9 +6656,15 @@
+ int __rtl8192cd_start_xmit_out(struct sk_buff *skb, struct stat_info *pstat);
+ #endif
+ 
++#include <linux/pf.h>
++int __rtl8192cd_start_xmit_body(struct sk_buff *skb, struct net_device *dev, int tx_flag);
++int __rtl8192cd_start_xmit(struct sk_buff *skb, struct net_device *dev, int tx_flag)
++{
++struct pf_frame f; int r; pf_enter(&f); r = __rtl8192cd_start_xmit_body(skb, dev, tx_flag); pf_exit(&f, 1); return r;
++}
+ __MIPS16
+ __IRAM_IN_865X
+-int __rtl8192cd_start_xmit(struct sk_buff *skb, struct net_device *dev, int tx_flag)
++int __rtl8192cd_start_xmit_body(struct sk_buff *skb, struct net_device *dev, int tx_flag)
+ {
+ 	struct rtl8192cd_priv *priv;
+ 	struct stat_info	*pstat=NULL;
+@@ -7231,9 +7237,15 @@
+     return 0;
+ }
+ 
++#include <linux/pf.h>
++int __rtl8192cd_start_xmit_out_body(struct sk_buff *skb, struct stat_info *pstat);
++int __rtl8192cd_start_xmit_out(struct sk_buff *skb, struct stat_info *pstat)
++{
++struct pf_frame f; int r; pf_enter(&f); r = __rtl8192cd_start_xmit_out_body(skb, pstat); pf_exit(&f, 2); return r;
++}
+ __MIPS16
+ __IRAM_IN_865X
+-int __rtl8192cd_start_xmit_out(struct sk_buff *skb, struct stat_info *pstat) //struct net_device *dev)
++int __rtl8192cd_start_xmit_out_body(struct sk_buff *skb, struct stat_info *pstat) //struct net_device *dev)
+ {
+     struct rtl8192cd_priv *priv;
+     //struct stat_info        *pstat=NULL;
+--- a/drivers/net/wireless/rtl8192cd/8192cd_rx.c
++++ b/drivers/net/wireless/rtl8192cd/8192cd_rx.c
+@@ -1131,9 +1131,15 @@
+ #ifdef CONFIG_RTL_8196E
+ __MIPS16
+ #endif
+-__IRAM_IN_865X
++#include <linux/pf.h>
++void rtl_netif_rx_body(struct rtl8192cd_priv *priv, struct sk_buff *pskb, struct stat_info *pstat);
+ void rtl_netif_rx(struct rtl8192cd_priv *priv, struct sk_buff *pskb, struct stat_info *pstat)
+ {
++struct pf_frame f; pf_enter(&f); rtl_netif_rx_body(priv, pskb, pstat); pf_exit(&f, 5);
++}
++__IRAM_IN_865X
++void rtl_netif_rx_body(struct rtl8192cd_priv *priv, struct sk_buff *pskb, struct stat_info *pstat)
++{
+ #ifdef CLIENT_MODE
+ #ifdef SUPPORT_RX_UNI2MCAST
+ 	unsigned short L3_protocol;
+@@ -1365,7 +1371,7 @@
+ #if !defined(__LINUX_2_6__) || defined(CONFIG_COMPAT_NET_DEV_OPS)
+ 				 cached_dev->hard_start_xmit(pskb, cached_dev);
+ #else
+-				 cached_dev->netdev_ops->ndo_start_xmit(pskb,cached_dev);
++				 { struct pf_frame pf9; pf_enter(&pf9); cached_dev->netdev_ops->ndo_start_xmit(pskb,cached_dev); pf_exit(&pf9, 9); }
+ #endif
+ 				 return;
+ 				 
+@@ -1385,7 +1391,7 @@
+ #if !defined(__LINUX_2_6__) || defined(CONFIG_COMPAT_NET_DEV_OPS)
+ 					 cached_sta_dev->hard_start_xmit(pskb, cached_sta_dev);
+ #else
+-					 cached_sta_dev->netdev_ops->ndo_start_xmit(pskb,cached_sta_dev);
++					 { struct pf_frame pf9; pf_enter(&pf9); cached_sta_dev->netdev_ops->ndo_start_xmit(pskb,cached_sta_dev); pf_exit(&pf9, 9); }
+ #endif
+ 					 return;
+ 				}
+@@ -1441,7 +1447,7 @@
+ #if !defined(__LINUX_2_6__) || defined(CONFIG_COMPAT_NET_DEV_OPS)
+ 				cached_dev->hard_start_xmit(pskb, cached_dev);
+ 			#else
+-				cached_dev->netdev_ops->ndo_start_xmit(pskb,cached_dev);
++				{ struct pf_frame pf9; pf_enter(&pf9); cached_dev->netdev_ops->ndo_start_xmit(pskb,cached_dev); pf_exit(&pf9, 9); }
+ 			#endif
+ 			return;
+ 		}
+@@ -1538,7 +1544,7 @@
+ #if !defined(__LINUX_2_6__) || defined(CONFIG_COMPAT_NET_DEV_OPS)
+ 			dev->hard_start_xmit(pskb, dev);
+ #else
+-			dev->netdev_ops->ndo_start_xmit(pskb, dev);
++			{ struct pf_frame pf9; pf_enter(&pf9); dev->netdev_ops->ndo_start_xmit(pskb, dev); pf_exit(&pf9, 9); }
+ #endif
+ 			return;
+ 		}
+@@ -1918,8 +1924,14 @@
+ #ifndef WIFI_MIN_IMEM_USAGE
+ __IRAM_IN_865X
+ #endif
++#include <linux/pf.h>
++static int reorder_ctrl_check_body(struct rtl8192cd_priv *priv, struct stat_info *pstat, struct rx_frinfo *pfrinfo);
+ static int reorder_ctrl_check(struct rtl8192cd_priv *priv, struct stat_info *pstat, struct rx_frinfo *pfrinfo)
+ {
++struct pf_frame f; int r; pf_enter(&f); r = reorder_ctrl_check_body(priv, pstat, pfrinfo); pf_exit(&f, 16); return r;
++}
++static int reorder_ctrl_check_body(struct rtl8192cd_priv *priv, struct stat_info *pstat, struct rx_frinfo *pfrinfo)
++{
+ 	unsigned short	seq;
+ 	unsigned char	tid;
+ 	int index, segment;
+@@ -2142,8 +2154,14 @@
+ #ifndef WIFI_MIN_IMEM_USAGE
+ __IRAM_IN_865X
+ #endif
++#include <linux/pf.h>
++int rx_shortcut_body(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo);
+ int rx_shortcut(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
+ {
++struct pf_frame f; int r; pf_enter(&f); r = rx_shortcut_body(priv, pfrinfo); pf_exit(&f, 3); return r;
++}
++int rx_shortcut_body(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
++{
+ //	unsigned long flags=0;
+ 	struct stat_info *pstat, *dst_pstat;
+ 	int privacy, tkip_mic_ret=0;
+@@ -3428,9 +3446,15 @@
+ 	0:	no reuse, allocate new skb due to the current is queued.
+ 	1:	reuse! due to error pkt or short pkt.
+ ----------------------------------------------------------------*/
++#include <linux/pf.h>
++int validate_mpdu_body(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo);
++int validate_mpdu(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
++{
++struct pf_frame f; int r; pf_enter(&f); r = validate_mpdu_body(priv, pfrinfo); pf_exit(&f, 14); return r;
++}
+ __MIPS16
+ __IRAM_IN_865X
+-int validate_mpdu(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
++int validate_mpdu_body(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
+ {
+ 	unsigned char	*sa, *da, *myhwaddr, *pframe;
+ 	unsigned int	frtype;
+@@ -3897,8 +3921,14 @@
+ #ifndef __ECOS
+ __IRAM_IN_865X
+ #endif
++#include <linux/pf.h>
++int refill_rx_ring_body(struct rtl8192cd_priv *priv, struct sk_buff *skb, unsigned char *data);
+ int refill_rx_ring(struct rtl8192cd_priv *priv, struct sk_buff *skb, unsigned char *data)
+ {
++struct pf_frame f; int r; pf_enter(&f); r = refill_rx_ring_body(priv, skb, data); pf_exit(&f, 4); return r;
++}
++int refill_rx_ring_body(struct rtl8192cd_priv *priv, struct sk_buff *skb, unsigned char *data)
++{
+ 	struct rtl8192cd_hw *phw=GET_HW(priv);
+ 	struct sk_buff *new_skb;
+ #if (defined(__LINUX_2_6__) || defined(__ECOS)) && defined(RX_TASKLET)
+@@ -4878,9 +4908,15 @@
+ __MIPS16
+ #endif
+ #endif
+-__IRAM_IN_865X
++#include <linux/pf.h>
++void rtl8192cd_rx_isr_body(struct rtl8192cd_priv *priv);
+ void rtl8192cd_rx_isr(struct rtl8192cd_priv *priv)
+ {
++struct pf_frame f; pf_enter(&f); rtl8192cd_rx_isr_body(priv); pf_exit(&f, 12);
++}
++__IRAM_IN_865X
++void rtl8192cd_rx_isr_body(struct rtl8192cd_priv *priv)
++{
+ 	struct rx_desc *pdesc, *prxdesc, rd;	// rd: copy of the uncached descriptor, where each read costs about 90 cycles
+ 	struct rtl8192cd_hw *phw;
+ 	struct sk_buff *pskb, *new_skb;
+@@ -6783,8 +6819,14 @@
+ #endif
+ 
+ 
++#include <linux/pf.h>
++static int process_datafrme_body(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo);
+ static int process_datafrme(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
+ {
++struct pf_frame f; int r; pf_enter(&f); r = process_datafrme_body(priv, pfrinfo); pf_exit(&f, 15); return r;
++}
++static int process_datafrme_body(struct rtl8192cd_priv *priv, struct rx_frinfo *pfrinfo)
++{
+ 	unsigned char 	*pframe, da[MACADDRLEN];
+ 	unsigned int  	privacy;
+ 	unsigned int	res;
+@@ -7818,8 +7860,14 @@
+ }
+ 
+ #if !(defined(RTL8190_ISR_RX) && defined(RTL8190_DIRECT_RX))
++#include <linux/pf.h>
++void process_all_queues_body(struct rtl8192cd_priv *priv);
+ void process_all_queues(struct rtl8192cd_priv *priv)
+ {
++struct pf_frame f; pf_enter(&f); process_all_queues_body(priv); pf_exit(&f, 13);
++}
++void process_all_queues_body(struct rtl8192cd_priv *priv)
++{
+ 	struct list_head *list = NULL;
+ 
+ #if defined(SMP_SYNC)
+--- a/drivers/net/wireless/rtl8192cd/8192cd_br_ext.c
++++ b/drivers/net/wireless/rtl8192cd/8192cd_br_ext.c
+@@ -1761,8 +1761,14 @@
+ }
+ 
+ 
++#include <linux/pf.h>
++int nat25_handle_frame_body(struct rtl8192cd_priv *priv, struct sk_buff *skb);
+ int nat25_handle_frame(struct rtl8192cd_priv *priv, struct sk_buff *skb)
+ {
++struct pf_frame f; int r; pf_enter(&f); r = nat25_handle_frame_body(priv, skb); pf_exit(&f, 11); return r;
++}
++int nat25_handle_frame_body(struct rtl8192cd_priv *priv, struct sk_buff *skb)
++{
+ #ifdef BR_EXT_DEBUG
+ 	if((!priv->pmib->ethBrExtInfo.nat25_disable) && (!(skb->data[0] & 1)))
+ 	{
+--- a/drivers/net/wireless/rtl8192cd/8192cd_cfg.h
++++ b/drivers/net/wireless/rtl8192cd/8192cd_cfg.h
+@@ -1042,7 +1042,7 @@
+ #undef __MIPS16
+ #ifdef __ECOS
+ #ifdef RTLPKG_DEVS_ETH_RLTK_819X_USE_MIPS16
+-#define __MIPS16			__attribute__ ((mips16))
++#define __MIPS16
+ #else
+ #define __MIPS16
+ #endif
+@@ -1050,7 +1050,7 @@
+ #if defined(CONFIG_WIRELESS_LAN_MODULE)
+ #define __MIPS16
+ #else
+-#define __MIPS16			__attribute__ ((mips16))
++#define __MIPS16
+ #endif
+ #endif
+ 
+@@ -2107,7 +2107,7 @@
+ 
+ #define __DRAM_IN_865X  
+ #define __IRAM_IN_865X  
+-#define __MIPS16 
++#define __MIPS16
+ #undef BR_SHORTCUT
+ #undef CONFIG_RTL865X_ETH_PRIV_SKB
+ #undef CONFIG_RTL_ETH_PRIV_SKB

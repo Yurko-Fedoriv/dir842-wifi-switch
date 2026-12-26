@@ -1,0 +1,100 @@
+--- a/8812_hw.c
++++ b/8812_hw.c
+@@ -2060,6 +2060,11 @@
+ 				ratr_bitmap &= 0xfffff010;
+ 
+ 			ratr_bitmap &= (priv->pmib->dot11acConfigEntry.dot11VHT_TxMap << 12)|0xff0;
++			if (OPMODE & WIFI_STATION_STATE) {
++				extern unsigned int clnt_rate_map;
++				if (ratr_bitmap & (clnt_rate_map << 12))
++					ratr_bitmap &= (clnt_rate_map << 12) | ((clnt_rate_map == 0xfffff) ? 0xff0 : 0);	// no fall from MCS5 to 54 Mbit/s
++			}
+ 
+ 		}
+ 		break;
+@@ -2370,6 +2375,59 @@
+ 
+ |ID=0x04|SEQ|STA1 MACID(1B)|Tx_ok1(2B)|Tx_fail1(2B)|initial rate1(1B)|STA2 MACID(1B)|Tx_ok2(2B)|Tx_fail2(2B)|Initial rate2(1B)|Len=12(1B)|FF(1B)|
+ */
++// The firmware steps up only while about 98% of the packets arrive at the first try, from the lowest rate of the mask, and
++// one step takes 10 s and more: in ordinary busy air a client stays far below what the link can do for minutes after each
++// join.  So take away the rates that make no sense at this signal.  The hardware still falls back for each single packet.
++extern unsigned int clnt_fw_report[4];
++unsigned int clnt_rate_map = 0xfffff;	// VHT rates allowed now: bits 0-9 one stream MCS0-9, bits 10-19 two streams
++void UpdateHalRAMask8812(struct rtl8192cd_priv *priv, struct stat_info *pEntry, u1Byte rssi_level);
++
++// once a second (check), and at the join (!check)
++void clnt_rate_floor(struct rtl8192cd_priv *priv, struct stat_info *pstat, int check)
++{
++	static const struct { unsigned char rssi; unsigned int map; } lv[5] =
++		{ { 0, 0xfffff }, { 24, 0x0f800 }, { 30, 0x3e000 }, { 37, 0x38000 }, { 52, 0xf0000 } };
++	static unsigned int sent, failed, hold;
++	static int level, limit;
++	int i, n = level, rssi = pstat->rssi;
++
++	if (!check) {	// signal not known yet
++		level = 2; limit = 4; hold = 0;
++		sent = clnt_fw_report[2]; failed = clnt_fw_report[3];
++		clnt_rate_map = lv[level].map;
++		return;
++	}
++	if (rssi) {
++		for (i = 4; rssi < lv[i].rssi; i--)
++			;
++		if (i < level)
++			n = i;
++		else if (i > level && rssi >= lv[level + 1].rssi + 2)
++			n = level + 1;
++	}
++	// Packets given up after all retries: more than 3% of them means the floor is too high.  Counted over several seconds,
++	// because a bad link does not send many.
++	i = clnt_fw_report[2] - sent;
++	if (((clnt_fw_report[3] - failed) >= 10) && ((clnt_fw_report[3] - failed) > i / 32)) {
++		limit = (level > 0) ? level - 1 : 0;
++		hold = priv->up_time + 60;
++		i = 0;
++	} else if ((limit < 4) && ((int)(priv->up_time - hold) > 0)) {
++		limit++;
++		hold = priv->up_time + 60;
++	}
++	if ((i == 0) || (i > 1000)) {
++		sent = clnt_fw_report[2]; failed = clnt_fw_report[3];
++	}
++	if (n > limit)
++		n = limit;
++	if (n != level) {
++		level = n;
++		clnt_rate_map = lv[level].map;
++		UpdateHalRAMask8812(priv, pstat, 3);
++	}
++}
++
+ extern struct stat_info *get_macidinfo(struct rtl8192cd_priv *priv, unsigned int aid);
+ extern void txrpt_handler_8812(struct rtl8192cd_priv *priv, struct tx_rpt *report, struct stat_info *pstat);
+ unsigned int clnt_fw_report[4];	// 5 GHz firmware: reports, last rate code (bit 7: short GI), sent, failed
+--- a/8192cd_sme.c
++++ b/8192cd_sme.c
+@@ -1669,6 +1669,10 @@
+ 
+ 
+ 		{
++			if ((GET_CHIP_VER(priv)==VERSION_8812E) && (OPMODE & WIFI_STATION_STATE)) {
++				extern void clnt_rate_floor(struct rtl8192cd_priv *priv, struct stat_info *pstat, int check);
++				clnt_rate_floor(priv, pstat, 1);
++			}
+ 			if (GET_CHIP_VER(priv)==VERSION_8812E) {
+ 				const char thd = 40;
+ 				if (!pstat->no_rts && (pstat->rssi < thd))
+@@ -17193,6 +17197,12 @@
+ #endif	
+ #ifdef CONFIG_RTL_8812_SUPPORT
+ 	if(GET_CHIP_VER(priv)== VERSION_8812E) {
++		extern void clnt_rate_floor(struct rtl8192cd_priv *priv, struct stat_info *pstat, int check);
++		clnt_rate_floor(priv, pstat, 0);
++		if (pstat->vht_cap_len && ((pstat->ht_cap_buf.ampdu_para & 3) == 3)) {	// was 32 packets, 32 KB
++			RTL_W16(0x458, 0xffff);
++			RTL_W16(0x4ca, 0x3f3f);
++		}
+ 		UpdateHalRAMask8812(priv, pstat, 3);
+ #ifdef BEAMFORMING_SUPPORT
+ 		

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Test builds only: such a build starts twice at most, the second time to read what the first run left in /proc/lastlog.
+# The second start (or the first, if it cannot be recorded) clears the 4-byte signature of the running image on the flash
+# chip (clearing bits needs no erase; the mounted filesystem does not need it any more), so that whatever happens next, a
+# crash, dev-deadman or a power cut, the bootloader finds no valid system and starts its recovery page by itself.
+F=/flash/second-start
+mount -t jffs2 /dev/mtdblock2 /flash
+if [ ! -f $F ] && : > $F && umount /flash && mount -t jffs2 /dev/mtdblock2 /flash && [ -f $F ]; then
+	echo "test build: first start"
+else
+	printf '\0\0\0\0' > /dev/mtd1
+	echo "test build: last start"; rm -f $F
+fi
+umount /flash

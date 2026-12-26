@@ -1,0 +1,14 @@
+--- a/8192cd_sme.c
++++ b/8192cd_sme.c
+@@ -17185,6 +17185,11 @@
+ 			priv->pshare->is_40m_bw = HT_CHANNEL_WIDTH_80; 
+ 		}
+ 	}
++	// The send descriptor takes its channel width from the kind of rate in current_tx_rate: only a VHT rate gets 80 MHz.
++	// find_rate() knows HT rates only, and a client gets no firmware report that would correct it later.
++	if ((GET_CHIP_VER(priv) == VERSION_8812E) && pstat->vht_cap_len && priv->pmib->dot11StationConfigEntry.autoRate &&
++		(priv->pmib->dot11BssType.net_work_type & WIRELESS_11AC) && !is_VHT_rate(pstat->current_tx_rate))
++		pstat->current_tx_rate = (get_rf_mimo_mode(priv) == MIMO_1T1R) ? _NSS1_MCS9_RATE_ : _NSS2_MCS9_RATE_;
+ #endif	
+ #ifdef CONFIG_RTL_8812_SUPPORT
+ 	if(GET_CHIP_VER(priv)== VERSION_8812E) {

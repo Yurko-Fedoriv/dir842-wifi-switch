@@ -1,0 +1,12 @@
+#!/bin/sh
+# Ask for Wi-Fi names and passwords, store them on the router only, and apply them.
+. /etc/router.conf; [ -f /flash/router.conf ] && . /flash/router.conf
+ask() {	# ask PROMPT FILE
+	stty -echo 2>/dev/null; printf "%s (8-63 characters, empty = keep): " "$1"; read -r k; stty echo 2>/dev/null; echo
+	[ -z "$k" ] && return
+	if [ ${#k} -lt 8 ] || [ ${#k} -gt 63 ]; then echo "wrong length, not saved"; return; fi
+	printf "%s" "$k" > $2; chmod 600 $2; echo saved
+}
+ask "Password of home network '$HOME_SSID'" /flash/home.key
+ask "New password for this router's own 2.4 GHz network '$MGMT_SSID'" /flash/mgmt.key
+sync; echo "applying..."; wlan-up; echo "If the Internet light does not come on within a minute: reboot"

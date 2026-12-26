@@ -1,0 +1,75 @@
+#!/bin/sh
+# Keep the home link good: use the strongest access point, and show the state on the Internet light (on = joined,
+# blinking = searching). Needed because a quick scan can miss an access point, and because the driver never leaves one
+# that still works, however weak (38 instead of 321 Mbit/s, for example).
+# After every new connection: look around, move to a clearly stronger access point, and hold on to it, so that a short
+# break ends on the same one. Another one is allowed once it has been gone for up to 25 s; then look for it again now and then.
+# If no 5 GHz access point is left, the 2.4 GHz radio takes over until 5 GHz has been back for a minute. Never both in br0: that is a loop.
+. /etc/router.conf; [ -f /flash/router.conf ] && . /flash/router.conf
+I=/proc/wlan0/sta_info; J=/proc/wlan1/sta_info; use=wlan0; any=${HOME_BSSID:-000000000000}; clearly=6
+backup=; [ "$BACKUP_24" = on ] && [ "$MGMT_WIFI" != on ] && backup=yes
+joined() { grep -q "ctrlport: 1" $I; }
+signal() { sed -n 's/^ *rssi: \([0-9]*\).*/\1/p' $I | sed 1q; }
+bssid() { sed -n 's/^ *hwaddr: *//p' $I | sed 1q; }
+age() { grep " link_time:" $I | awk '{ for (i = 2; i < NF; i += 2) { u = $(i + 1); s += $i * (u ~ /day/ ? 86400 : u ~ /h/ ? 3600 : u ~ /min/ ? 60 : 1) } print s + 0; exit }'; }	# seconds
+log() { echo "`cut -d. -f1 /proc/uptime` $*" >> /var/log/wlan-keep; }
+hold() { iwpriv wlan0 set_mib bssid2join=${1:-$any}; }	# hold [BSSID]: from the next search on, only this one (default: any)
+join() {	# join [BSSID]: leave, then join this access point (default: any); up to 20 s
+	ifconfig wlan0 down; hold $1; ifconfig wlan0 up
+	i=0; while [ $i -lt 20 ]; do joined && { sleep 3; return 0; }; sleep 1; i=$((i + 1)); done
+	return 1
+}
+uplink() {	# uplink wlan0|wlan1: the one radio in the bridge
+	[ $1 = wlan0 ] && o=wlan1 || o=wlan0
+	brctl delif br0 $o; brctl addif br0 $1; use=$1
+	# tell the home network which radio is in use now: announce the fixed address, or renew the one from DHCP
+	if [ -n "$HOME_IP" ]; then arping -U -c 3 -I br0 $HOME_IP > /dev/null 2>&1 & else killall -USR1 udhcpc; fi; log "uplink is now $1"
+}
+fallback() {	# 2.4 GHz: up to 25 s to join, unless 5 GHz is quicker
+	log "5 GHz is gone, trying 2.4 GHz"; ifconfig wlan1 up
+	i=0; while [ $i -lt 25 ] && ! joined; do grep -q "ctrlport: 1" $J && { uplink wlan1; return 0; }; sleep 1; i=$((i + 1)); done
+	ifconfig wlan1 down; return 1
+}
+look() {	# "signal BSSID" of the strongest. Two looks, one can miss some; the link stands still for 1.5 s each, but stays
+	{ wlan-scan wlan0 "$HOME_SSID"; sleep 2; wlan-scan wlan0 "$HOME_SSID"; } 2>/dev/null |
+		awk '$3 > s[$1] { s[$1] = $3 } END { for (b in s) print s[b], b }' | sort -rn | sed 1q
+}
+pick() {	# move to the strongest access point if it is clearly stronger than this one
+	set -- `look`; [ ${1:-0} -gt $top ] && { top=$1; best=$2; }
+	if [ $# = 2 ] && [ $2 != "`bssid`" ] && [ $1 -ge $((s + clearly)) ]; then
+		log "`bssid` has signal $s, $2 has $1: moving"
+		join $2 || { log "$2 does not let us in"; join; }
+	fi
+	joined && hold `bssid`
+}
+best=; top=0; weak=0; down=0; back=0; t=20; pause=150; next=0; picked=-300; last=; light=; was=0; tries=0; again=70
+while :; do
+	if joined; then
+		down=0; tries=0; again=70; t=20; l=31; s=`signal`; s=${s:-0}; now=`cut -d. -f1 /proc/uptime`
+		if [ "`bssid`" != "$last" ]; then	# new connection: check it now, but not more than every 5 minutes
+			log "joined `bssid` signal $s"; was=0
+			weak=6; pause=150; [ $next -gt $((picked + 300)) ] && next=$((picked + 300))
+		fi
+		# weak, or clearly weaker than the best one seen, for 2 minutes: look again, less and less often (after 2.5 minutes, later up to 80)
+		if [ $weak -lt 6 ]; then
+			if [ $s -lt $GOOD_SIGNAL ] || [ "`bssid`" != "$best" -a $((s + clearly)) -le $top ]; then weak=$((weak + 1)); else weak=0; pause=150; fi
+		fi
+		if [ -z "$HOME_BSSID" ] && [ $now -ge $next ] && [ $weak -ge 6 ]; then
+			pick; weak=0; was=0; picked=$now; next=$((now + pause)); [ $pause -lt 4800 ] && pause=$((pause * 2))
+		fi
+		a=`age`; [ ${a:-0} -lt $was ] && log "link was interrupted, joined again ${a} s ago"; was=${a:-0}
+		last=`bssid`
+		if [ $use = wlan1 ]; then back=$((back + 1)); [ $back -gt 3 ] && { uplink wlan0; ifconfig wlan1 down; }; fi
+	else
+		# the driver searches by itself first. After a good minute, then every 5 minutes: start over with any access point
+		down=$((down + t)); l=32; last=; back=0; t=5
+		[ $down -ge 25 ] && hold	# it is really gone: any other will do
+		if [ $use = wlan1 ]; then t=20; grep -q "ctrlport: 1" $J && l=31
+		elif [ -n "$backup" ] && [ $down -ge $((30 + tries * 60)) ]; then
+			if fallback; then tries=0; l=31; else [ $tries -lt 5 ] && tries=$((tries + 1)); fi
+		fi
+		[ $down -ge $again ] && { log "not joined, starting over"; join; again=$((down + 300)); }
+	fi
+	[ "$l" = "$light" ] || { echo $l > /proc/gpio_led; light=$l; }
+	sleep $t
+done

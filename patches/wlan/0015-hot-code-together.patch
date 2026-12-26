@@ -1,0 +1,75 @@
+--- /dev/null
++++ b/hot.lds
+@@ -0,0 +1,60 @@
++/* Functions that run for every packet, side by side at the start of the module (see arch/rlx/bsp/hot-text.lds.h) */
++SECTIONS
++{
++	.text.hot : {
++		*(.text.find_rate)
++		*(.text.rtl8192cd_signin_txdesc_shortcut_8812)
++		*(.text.xor_32)
++		*(.text.IS_MCAST)
++		*(.text.sbox)
++		*(.text.rtl8192cd_rx_isr)
++		*(.text.rtl_netif_rx)
++		*(.text.get_stainfo)
++		*(.text.rx_shortcut)
++		*(.text.validate_mpdu)
++		*(.text.__rtl8192cd_start_xmit_out)
++		*(.text.rtw_free_priv_buf)
++		*(.text.get_wlanllchdr_from_poll)
++		*(.text.release_wlanllchdr_to_poll)
++		*(.text.get_da)
++		*(.text.rtl8192cd_tx_recycle)
++		*(.text.rtl8192cd_interrupt)
++		*(.text.get_hdrlen)
++		*(.text.get_sa)
++		*(.text.IS_BSSID)
++		*(.text.mix_column)
++		*(.text.rtw_is_priv_buf)
++		*(.text.refill_rx_ring)
++		*(.text.alloc_skb_from_queue)
++		*(.text.refill_skb_queue)
++		*(.text.get_rx_sc_index)
++		*(.text.rtl_isPassthruFrame)
++		*(.text.get_sta_encrypt_algthm)
++		*(.text.rtw_shortcut_dev)
++		*(.text.reorder_ctrl_pktout)
++		*(.text.reorder_ctrl_check)
++		*(.text.check_win_seqment)
++		*(.text.UseSwCrypto)
++		*(.text.get_tx_sc_index)
++		*(.text.__rtl8192cd_start_xmit)
++		*(.text.get_skb_priority)
++		*(.text.assign_wlanseq)
++		*(.text.rtl8192cd_start_xmit)
++		*(.text.get_tx_rate)
++		*(.text.get_lowest_tx_rate)
++		*(.text.get_assoc_sta_num)
++		*(.text.dhcp_flag_bcast)
++		*(.text.aes_fill_encheader)
++		*(.text.rtl8192cd_signin_txdesc_shortcut)
++		*(.text.odm_QueryRxPwrPercentage)
++		*(.text.rtl8192cd_rx_tkl_isr)
++		*(.text.xor_128)
++		*(.text.shift_row)
++		*(.text.next_key)
++		*(.text.byte_sub)
++		*(.text.odm_RxPhyStatusJaguarSeries_Parsing)
++		*(.text.odm_Process_RSSIForDM)
++		*(.text.ODM_PhyStatusQuery_JaguarSeries)
++		*(.text.ODM_PhyStatusQuery)
++	}
++}
+--- a/8192cd_cfg.h
++++ b/8192cd_cfg.h
+@@ -2209,5 +2209,9 @@
+ #endif	
+ 
+ 
++// This is a module: no on-chip memory for it.  Without the tag each function has its own section, and hot.lds sorts them
++#undef __IRAM_IN_865X
++#define __IRAM_IN_865X
++
+ #endif // _8192CD_CFG_H_
+ 

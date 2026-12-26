@@ -1,0 +1,14 @@
+#!/bin/sh
+# One-page overview
+. /etc/router.conf; [ -f /flash/router.conf ] && . /flash/router.conf
+f() { sed -n "s/^ *$2: *//p" /proc/$1/sta_info 2>/dev/null | sed 1q; }
+if [ "`f wlan0 ieee8021x_ctrlport`" = 1 ]; then echo "home Wi-Fi    joined $HOME_SSID, access point `f wlan0 hwaddr`, signal `f wlan0 rssi`, for `f wlan0 link_time`"
+elif [ "`f wlan1 ieee8021x_ctrlport`" = 1 ] && [ "$MGMT_WIFI" != on ]; then echo "home Wi-Fi    joined $HOME_SSID on 2.4 GHz (backup, slow), access point `f wlan1 hwaddr`, signal `f wlan1 rssi`; 5 GHz is unreachable"
+else echo "home Wi-Fi    NOT joined ($HOME_SSID)"; fi
+echo "home address  `ifconfig br0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p'`   fixed address on the LAN ports: $RESCUE_IP"
+if [ "$MGMT_WIFI" = on ]; then echo "own network   $MGMT_IP on the WAN port and 2.4 GHz '$MGMT_SSID', `grep -c hwaddr /proc/wlan1/sta_info 2>/dev/null` wireless device(s)"
+else echo "own network   $MGMT_IP on the WAN port"; fi
+echo "running for   `cut -d. -f1 /proc/uptime` s, free memory `sed -n 's/^MemFree: *//p' /proc/meminfo`"
+[ -s /flash/crash.log ] && echo "a crash was recorded in /flash/crash.log"
+[ -f /var/log/wlan-keep ] && { echo "last Wi-Fi events (seconds since start):"; tail -n 5 /var/log/wlan-keep; }
+exit 0

@@ -1,0 +1,61 @@
+#!/bin/sh
+# Load the driver and configure both radios. wlan0 = 5 GHz client; wlan1 = 2.4 GHz, backup client or own access point.
+. /etc/router.conf; [ -f /flash/router.conf ] && . /flash/router.conf
+# Factory calibration must be readable: never transmit with made-up power levels
+unit-mac 0 >/dev/null || { echo "no factory data, leaving Wi-Fi off"; exit 1; }
+[ -d /proc/wlan0 ] || insmod ${1:-/lib/wlan/rtl8192cd.ko} || exit 1
+m() { iwpriv $W set_mib "$@"; }
+
+common() {
+	ifconfig $W down 2>/dev/null
+	wlan-cal $W
+	# power limits: 2 = ETSI; 0 = the driver takes those of the region (6 = Japan, anything else = FCC). Tested with ETSI
+	[ "$REGDOMAIN" = 3 ] && l=2 || l=0
+	m regdomain=$REGDOMAIN; m txpwr_lmt_index=$l; m macPhyMode=2; m MIMO_TR_mode=3
+	m qos_enable=1; m ampdu=1; m amsdu=1; m shortGI20M=1; m shortGI40M=1; m vap_enable=0; m wsc_enable=0
+	m wds_enable=0; m iapp_enable=0; m func_off=0
+}
+wpa2() {	# wpa2 KEYFILE: WPA2-PSK, AES only
+	m authtype=0; m encmode=2; m psk_enable=2; m wpa_cipher=0; m wpa2_cipher=8; m 802_1x=1
+	m passphrase="`cat $1`"
+}
+
+client() {	# join the home network, all wired devices behind one address
+	m opmode=8; m nat25_disable=0; m macclone_enable=0; m dhcp_bcst_disable=0
+	m ssid="$HOME_SSID"
+}
+
+W=wlan0; common
+m phyBandSelect=2; m use40M=2; m 2ndchoffset=2; m channel=0
+m band=76; m deny_legacy=0; m supportedvht=0xfffa; m bssid2join=${HOME_BSSID:-000000000000}
+m vht_txmap=524287	# every rate but the fastest (two streams, MCS9): at a strong signal it gives 138-159 Mbit/s, MCS8 327-336
+client
+a=`unit-mac 2` && ifconfig wlan0 hw ether $a
+if [ -s /flash/home.key ]; then
+	wpa2 /flash/home.key
+	brctl addif br0 wlan0
+	ifconfig wlan0 up
+else
+	echo "no /flash/home.key yet: run wifi-join"
+fi
+
+W=wlan1
+if [ "$MGMT_WIFI" != on ]; then
+	# Ready as a backup. It stays down and out of the bridge until wlan-keep needs it: both radios in br0 would be a loop
+	[ "$BACKUP_24" = on ] && [ -s /flash/home.key ] || { ifconfig $W down; exit 0; }
+	common; m phyBandSelect=1; m use40M=1; m 2ndchoffset=1; m channel=0; m band=11; m deny_legacy=0; m bssid2join=000000000000
+	client; a=`unit-mac 3` && ifconfig $W hw ether $a; wpa2 /flash/home.key
+	exit 0
+fi
+common
+m phyBandSelect=1; m use40M=0; m channel=$MGMT_CHANNEL
+m opmode=16; m band=11; m deny_legacy=0; m guest_access=0; m block_relay=0; m hiddenAP=0
+m ssid="$MGMT_SSID"
+a=`unit-mac 3` && ifconfig wlan1 hw ether $a
+if [ -s /flash/mgmt.key ]; then
+	wpa2 /flash/mgmt.key
+	brctl addif br1 wlan1
+	ifconfig wlan1 up
+else
+	echo "no /flash/mgmt.key: 2.4 GHz stays off"
+fi

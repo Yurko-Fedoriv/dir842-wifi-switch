@@ -1,0 +1,220 @@
+--- a/8192cd_tx.c
++++ b/8192cd_tx.c
+@@ -8065,18 +8065,24 @@
+ 
+ 
+ #ifdef CONFIG_RTL_8812_SUPPORT
++static __inline__ void put_txdesc(struct tx_desc *hw, struct tx_desc *d, unsigned int first)
++{
++	hw->Dword1 = d->Dword1; hw->Dword2 = d->Dword2; hw->Dword3 = d->Dword3; hw->Dword4 = d->Dword4; hw->Dword5 = d->Dword5;
++	hw->Dword6 = d->Dword6; hw->Dword7 = d->Dword7; hw->Dword8 = d->Dword8; hw->Dword9 = d->Dword9; hw->Dword10 = d->Dword10;
++	wmb();
++	hw->Dword0 = first;	// holds the ownership bit
++}
++
+ __MIPS16
+ __IRAM_IN_865X
+ int rtl8192cd_signin_txdesc_shortcut_8812(struct rtl8192cd_priv *priv, struct tx_insn *txcfg, int idx)
+ {
+-	struct tx_desc *phdesc, *pdesc, *pfrstdesc;
++	struct tx_desc *phdesc, *pdesc, *pfrstdesc, *hw1, *hw2 = NULL, d1, d2;
+ 	struct tx_desc_info *pswdescinfo, *pdescinfo;
+ 	struct rtl8192cd_hw	*phw;
+ 	int *tx_head, q_num;
+ 	struct stat_info *pstat;
+ 	struct sk_buff *pskb;
+-	unsigned long pfrst_dma_desc;
+-	unsigned long *dma_txhead;
+ /*
+ #if defined(CONFIG_RTL_WAPI_SUPPORT)
+ 	uint8				*wapiMic2;
+@@ -8086,12 +8092,10 @@
+ */
+ 	pstat = txcfg->pstat;
+ 	pskb = (struct sk_buff *)txcfg->pframe;
+-	pfrst_dma_desc=0;
+ 
+ 	phw	= GET_HW(priv);
+ 	q_num = txcfg->q_num;
+ 
+-	dma_txhead	= get_txdma_addr(phw, q_num);
+ 	tx_head		= get_txhead_addr(phw, q_num);
+ 	phdesc		= get_txdesc(phw, q_num);
+ 	pswdescinfo	= get_txdesc_info(priv->pshare->pdesc_info, q_num);
+@@ -8099,7 +8103,9 @@
+ 	/*------------------------------------------------------------*/
+ 	/*           fill descriptor of header + iv + llc             */
+ 	/*------------------------------------------------------------*/
+-	pfrstdesc = pdesc = phdesc + *tx_head;
++	// The descriptors are in uncached memory, where each read costs about 90 cycles: work on copies, write them out once
++	hw1 = phdesc + *tx_head;
++	pfrstdesc = pdesc = &d1;
+ 	pdescinfo = pswdescinfo + *tx_head;
+ 
+     memcpy(pdesc, &pstat->tx_sc_ent[idx].hwdesc1, 40);
+@@ -8203,7 +8209,6 @@
+ 	}
+ 
+ 
+-	pfrst_dma_desc = dma_txhead[*tx_head];
+ /*
+ #ifdef USE_RTL8186_SDK
+ 	rtl_cache_sync_wback(priv, get_desc(pdesc->Dword8), (get_desc(pdesc->Dword7)&TX_TxBufferSizeMask), PCI_DMA_TODEVICE);
+@@ -8217,7 +8222,8 @@
+ 	/*------------------------------------------------------------*/
+ 	/*              fill descriptor of frame body                 */
+ 	/*------------------------------------------------------------*/
+-	pdesc = phdesc + *tx_head;
++	hw2 = phdesc + *tx_head;
++	pdesc = &d2;
+ 	pdescinfo = pswdescinfo + *tx_head;
+     memcpy(pdesc, &pstat->tx_sc_ent[idx].hwdesc2, 40);
+ 
+@@ -8279,9 +8285,6 @@
+ #endif
+ 	}
+ 
+-#ifndef USE_RTL8186_SDK
+-	rtl_cache_sync_wback(priv, (unsigned long)bus_to_virt(dma_txhead[*tx_head]), sizeof(struct tx_desc), PCI_DMA_TODEVICE);
+-#endif
+ 	rtl_cache_sync_wback(priv, (unsigned long)bus_to_virt(get_desc(pdesc->Dword10)), (get_desc(pdesc->Dword7)&TX_TxBufSizeMask), PCI_DMA_TODEVICE);
+ 
+ one_txdesc:
+@@ -8293,11 +8296,9 @@
+ 		SNMP_MIB_INC(dot11RTSSuccessCount, 1);
+ #endif
+ 
+-	pfrstdesc->Dword0 |= set_desc(TX_OWN);
+-
+-#ifndef USE_RTL8186_SDK
+-	rtl_cache_sync_wback(priv, (unsigned long)bus_to_virt(pfrst_dma_desc), sizeof(struct tx_desc), PCI_DMA_TODEVICE);
+-#endif
++	if (hw2)
++		put_txdesc(hw2, &d2, d2.Dword0);
++	put_txdesc(hw1, &d1, d1.Dword0 | set_desc(TX_OWN));	// the radio may start as soon as this one is complete
+ 
+ 	if (q_num == HIGH_QUEUE) {
+ 		DEBUG_WARN("signin shortcut for DTIM pkt?\n");
+--- a/8192cd_rx.c
++++ b/8192cd_rx.c
+@@ -4875,7 +4875,7 @@
+ __IRAM_IN_865X
+ void rtl8192cd_rx_isr(struct rtl8192cd_priv *priv)
+ {
+-	struct rx_desc *pdesc, *prxdesc;
++	struct rx_desc *pdesc, *prxdesc, rd;	// rd: copy of the uncached descriptor, where each read costs about 90 cycles
+ 	struct rtl8192cd_hw *phw;
+ 	struct sk_buff *pskb, *new_skb;
+ 	struct rx_frinfo *pfrinfo;
+@@ -4982,6 +4982,11 @@
+ 
+ 		if (cmd & RX_OWN)
+ 			break;
++		rd.Dword0 = set_desc(cmd);
++		rd.Dword1 = pdesc->Dword1;
++		rd.Dword2 = pdesc->Dword2;
++		rd.Dword3 = pdesc->Dword3;
++		rd.Dword4 = pdesc->Dword4;
+ 		#if defined(CONFIG_NET_PCI) && !defined(USE_RTL8186_SDK)
+ 		if (IS_PCIBIOS_TYPE) {
+ 			pci_unmap_single(priv->pshare->pdev, phw->rx_infoL[tail].paddr, (RX_BUF_LEN - sizeof(struct rx_frinfo)), PCI_DMA_FROMDEVICE); //sky
+@@ -5002,7 +5007,7 @@
+ 			goto rx_reuse;
+ 		}
+ #if defined(CONFIG_RTL_8812_SUPPORT) && defined(TXREPORT)
+-		else if ((GET_CHIP_VER(priv) == VERSION_8812E) && (get_desc(pdesc->Dword2) & BIT(28))) {
++		else if ((GET_CHIP_VER(priv) == VERSION_8812E) && (get_desc(rd.Dword2) & BIT(28))) {
+ 			extern void C2H_packet_8812(struct rtl8192cd_priv *priv, unsigned char *p, unsigned int len);
+ 			C2H_packet_8812(priv, pskb->data, cmd & RX_PktLenMask);
+ 			goto rx_reuse;
+@@ -5010,19 +5015,19 @@
+ #endif
+ #if defined(CONFIG_RTL_88E_SUPPORT) && defined(TXREPORT)
+ 		else if ((GET_CHIP_VER(priv)==VERSION_8188E) && 
+-			(((get_desc(pdesc->Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask) == 2)) {
++			(((get_desc(rd.Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask) == 2)) {
+ 			pfrinfo->pktlen = (cmd & RX_PktLenMask);
+-			if (get_desc(pdesc->Dword4) || get_desc(pdesc->Dword5))
++			if (get_desc(rd.Dword4) || get_desc(pdesc->Dword5))
+ #ifdef RATEADAPTIVE_BY_ODM
+-				ODM_RA_TxRPT2Handle_8188E(ODMPTR, pskb->data, pfrinfo->pktlen, get_desc(pdesc->Dword4), get_desc(pdesc->Dword5));
++				ODM_RA_TxRPT2Handle_8188E(ODMPTR, pskb->data, pfrinfo->pktlen, get_desc(rd.Dword4), get_desc(pdesc->Dword5));
+ #else
+-				RTL8188E_TxReportHandler(priv, pskb, get_desc(pdesc->Dword4), get_desc(pdesc->Dword5), pdesc);
++				RTL8188E_TxReportHandler(priv, pskb, get_desc(rd.Dword4), get_desc(pdesc->Dword5), pdesc);
+ #endif
+ 			goto rx_reuse;
+ 		} else if ((GET_CHIP_VER(priv)==VERSION_8188E) && 
+-			((get_desc(pdesc->Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask)) {
++			((get_desc(rd.Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask)) {
+ 			printk("%s %d, Rx report select mismatch, val:%d\n", __FUNCTION__, __LINE__, 
+-				((get_desc(pdesc->Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask));
++				((get_desc(rd.Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask));
+ 			goto rx_reuse;
+ 		}
+ #endif
+@@ -5128,15 +5133,15 @@
+ #endif
+ 
+ 			pfrinfo->driver_info = (struct RxFWInfo *)(get_pframe(pfrinfo));
+-			pfrinfo->physt = (get_desc(pdesc->Dword0) & RX_PHYST)? 1:0;
++			pfrinfo->physt = (get_desc(rd.Dword0) & RX_PHYST)? 1:0;
+ #if defined(CONFIG_RTL_8812_SUPPORT) //eric_8812 ??
+ 			if ((GET_CHIP_VER(priv)==VERSION_8192E) || (GET_CHIP_VER(priv)==VERSION_8812E))
+ 			{
+-				pfrinfo->paggr    = (get_desc(pdesc->Dword1) & RXdesc_92E_PAGGR)? 1:0;
++				pfrinfo->paggr    = (get_desc(rd.Dword1) & RXdesc_92E_PAGGR)? 1:0;
+ 				pfrinfo->faggr    = 0;
+ 				if (IS_C_CUT_8812(priv)) {
+-					pfrinfo->rx_bw	  = (get_desc(pdesc->Dword4)>>4)&0x3;
+-					pfrinfo->rx_splcp = (get_desc(pdesc->Dword4))&0x01;
++					pfrinfo->rx_bw	  = (get_desc(rd.Dword4)>>4)&0x3;
++					pfrinfo->rx_splcp = (get_desc(rd.Dword4))&0x01;
+ 				} else {				
+ 					pfrinfo->rx_bw	  = 0;
+ 					pfrinfo->rx_splcp = 0;
+@@ -5145,16 +5150,16 @@
+ 			else
+ #endif			
+ 			{
+-				pfrinfo->faggr    = (get_desc(pdesc->Dword1) & RX_FAGGR)? 1:0;
+-				pfrinfo->paggr    = (get_desc(pdesc->Dword1) & RX_PAGGR)? 1:0;
+-				pfrinfo->rx_bw    = (get_desc(pdesc->Dword3) & RX_BW)? 1:0;
+-				pfrinfo->rx_splcp = (get_desc(pdesc->Dword3) & RX_SPLCP)? 1:0;
++				pfrinfo->faggr    = (get_desc(rd.Dword1) & RX_FAGGR)? 1:0;
++				pfrinfo->paggr    = (get_desc(rd.Dword1) & RX_PAGGR)? 1:0;
++				pfrinfo->rx_bw    = (get_desc(rd.Dword3) & RX_BW)? 1:0;
++				pfrinfo->rx_splcp = (get_desc(rd.Dword3) & RX_SPLCP)? 1:0;
+ 			}
+ 				
+ #ifdef CONFIG_RTL_8812_SUPPORT
+ 		if(GET_CHIP_VER(priv)== VERSION_8812E)
+ 		{
+-			unsigned int rxdesc_rate = (get_desc(pdesc->Dword3)& 0x7f);
++			unsigned int rxdesc_rate = (get_desc(rd.Dword3)& 0x7f);
+ 			if (rxdesc_rate < 12) {
+ 				pfrinfo->rx_rate = dot11_rate_table[rxdesc_rate];
+ 			} else if(rxdesc_rate < 44) {
+@@ -5165,10 +5170,10 @@
+ 		}
+ 		else
+ #endif
+-			if ((get_desc(pdesc->Dword3)&RX_RxMcsMask) < 12) {
+-				pfrinfo->rx_rate = dot11_rate_table[(get_desc(pdesc->Dword3)&RX_RxMcsMask)];
++			if ((get_desc(rd.Dword3)&RX_RxMcsMask) < 12) {
++				pfrinfo->rx_rate = dot11_rate_table[(get_desc(rd.Dword3)&RX_RxMcsMask)];
+ 			} else {
+-				pfrinfo->rx_rate = 0x80|((get_desc(pdesc->Dword3)&RX_RxMcsMask)-12);
++				pfrinfo->rx_rate = 0x80|((get_desc(rd.Dword3)&RX_RxMcsMask)-12);
+ 			}
+ 
+ 			if (!pfrinfo->physt) {
+@@ -5183,7 +5188,7 @@
+ 					if(IS_OUTSRC_CHIP(priv))
+ #endif
+ 					{
+-						translate_rssi_sq_outsrc(priv, pfrinfo, (get_desc(pdesc->Dword3)&RX_RxMcsMask));
++						translate_rssi_sq_outsrc(priv, pfrinfo, (get_desc(rd.Dword3)&RX_RxMcsMask));
+ 					}
+ #endif
+ 				

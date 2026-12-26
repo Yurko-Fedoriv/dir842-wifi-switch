@@ -1,0 +1,29 @@
+#!/bin/sh
+# net-up lan   LAN ports (eth0) + 5 GHz client (wlan0) in br0, on the home network. rcS already created br0.
+# net-up mgmt  WAN port (eth1), with MGMT_WIFI=on also the 2.4 GHz access point (wlan1): own network behind NAT
+. /etc/router.conf; [ -f /flash/router.conf ] && . /flash/router.conf
+
+case $1 in
+lan)
+	[ "$RESCUE_IP" = 192.168.168.2 ] || ifconfig br0:0 $RESCUE_IP netmask 255.255.255.0
+	if [ -n "$HOME_IP" ]; then interface=br0 ip=$HOME_IP subnet=$HOME_MASK router=$HOME_GW dns="${HOME_DNS:-$HOME_GW}" dhcp-event bound
+	else udhcpc -f -i br0 -s /bin/dhcp-event -p /var/run/udhcpc.pid &
+	fi
+	;;
+mgmt)
+	# With the 2.4 GHz network the two need a bridge; the WAN port alone is faster without one
+	N=eth1; [ "$MGMT_WIFI" = on ] && { N=br1; brctl addbr br1; brctl setfd br1 0; brctl stp br1 off; brctl addif br1 eth1; }
+	ifconfig $N $MGMT_IP netmask 255.255.255.0 up
+	iptables -t nat -A POSTROUTING -s $MGMT_NET.0/24 -o br0 -j MASQUERADE
+	iptables -P FORWARD DROP
+	iptables -A FORWARD -i $N -o br0 -j ACCEPT
+	iptables -A FORWARD -i br0 -o $N -m state --state ESTABLISHED,RELATED -j ACCEPT
+	echo 1 > /proc/sys/net/ipv4/ip_forward
+	# D-Link's dnsmasq has no DHCP server: it only answers DNS here, udhcpd hands out addresses
+	printf "%s\n" "interface $N" "start $MGMT_NET.100" "end $MGMT_NET.200" "option subnet 255.255.255.0" "option router $MGMT_IP" \
+		"option dns $MGMT_IP" "option lease 43200" "lease_file /var/lib/misc/udhcpd.leases" "pidfile /var/run/udhcpd.pid" > /var/tmp/udhcpd.conf
+	: > /var/lib/misc/udhcpd.leases
+	udhcpd -f /var/tmp/udhcpd.conf &
+	dnsmasq -i $N -z -r /var/tmp/resolv.conf -u root
+	;;
+esac

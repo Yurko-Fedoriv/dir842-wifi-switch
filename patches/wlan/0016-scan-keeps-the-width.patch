@@ -1,0 +1,26 @@
+--- a/8812_hw.c
++++ b/8812_hw.c
+@@ -1872,7 +1872,7 @@
+ 	u4Byte		ratr_bitmap = 0, IOTAction = 0;
+ 	BOOLEAN		bShortGI = FALSE, bCurTxBW80MHz = FALSE, bCurTxBW40MHz = FALSE;
+ 	struct 		stat_info *pstat = pEntry;
+-	u1Byte 		rf_mimo_mode = get_rf_mimo_mode(priv);
++	u1Byte 		rf_mimo_mode = get_rf_mimo_mode(priv), bw_now;
+ 
+ 	if (pEntry == NULL) {
+ 		return;
+@@ -1883,10 +1883,10 @@
+ 		else if (pEntry->MIMO_ps & _HT_MIMO_PS_DYNAMIC_)
+ 			MimoPs = MIMO_PS_DYNAMIC;
+ 
+-#if	1
+-		if(pstat->tx_bw > priv->pshare->CurrentChannelBW)
+-			pstat->tx_bw = priv->pshare->CurrentChannelBW;
+-#endif
++		// A scan puts the radio on 20 MHz for a moment.  That must not become the width of this connection: nothing raises it again
++		bw_now = priv->pshare->bScanInProcess ? priv->pshare->is_40m_bw : priv->pshare->CurrentChannelBW;
++		if(pstat->tx_bw > bw_now)
++			pstat->tx_bw = bw_now;
+ 		add_RATid(priv, pEntry);
+ 		ratr_bitmap =  0xfffffff;
+ 		//

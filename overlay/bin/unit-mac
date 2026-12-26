@@ -1,0 +1,5 @@
+#!/bin/sh
+# unit-mac N  print this unit's factory MAC address plus N (0 = LAN, 1 = WAN, 2 = 5 GHz, 3 = 2.4 GHz); fails if unreadable
+m=`flash get HW_NIC0_ADDR 2>/dev/null | cut -d= -f2`
+[ ${#m} = 12 ] || { echo "unit-mac: cannot read factory MAC" >&2; exit 1; }
+printf "%s%02x\n" `echo $m | cut -c1-10` $(( (0x`echo $m | cut -c11-12` + $1) & 255 ))

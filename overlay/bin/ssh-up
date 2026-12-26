@@ -1,0 +1,9 @@
+#!/bin/sh
+# Start SSH: login as root with a key from /flash/ssh/authorized_keys, or with a password once set-password was run.
+# On the first start the keys built into the image (local/authorized_keys) are copied there.
+d=/flash/ssh; mkdir -p $d; chmod 700 $d
+[ -s $d/authorized_keys ] || [ ! -s /etc/authorized_keys ] || { cp /etc/authorized_keys $d/authorized_keys; chmod 600 $d/authorized_keys; sync; }
+[ -s $d/hostkey ] || { dropbearkey -t ed25519 -f $d/hostkey.new > /dev/null 2>&1 && mv $d/hostkey.new $d/hostkey; sync; }
+[ -s /flash/passwd ] && cp /flash/passwd /var/tmp/passwd || nopw=-s
+[ -f /var/run/dropbear.pid ] && { kill `cat /var/run/dropbear.pid`; sleep 1; }
+exec dropbear -r $d/hostkey $nopw

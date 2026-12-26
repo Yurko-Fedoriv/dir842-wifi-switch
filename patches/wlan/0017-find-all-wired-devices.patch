@@ -1,0 +1,24 @@
+--- a/8192cd_rx.c
++++ b/8192cd_rx.c
+@@ -947,9 +947,19 @@
+ #ifdef BR_SHORTCUT_C2
+ 	else if (cached_dev2 && !memcmp(da, cached_eth_addr2, MACADDRLEN))
+ 		return cached_dev2;
++	// The Ethernet driver remembers four devices and fills its list from the end: without these two,
++	// the first two devices after a start are never found, and their downloads take the slow way through the bridge
++	else {
++		extern unsigned char cached_eth_addr3[MACADDRLEN], cached_eth_addr4[MACADDRLEN];
++		extern struct net_device *cached_dev3, *cached_dev4;
++
++		if (cached_dev3 && !memcmp(da, cached_eth_addr3, MACADDRLEN))
++			return cached_dev3;
++		if (cached_dev4 && !memcmp(da, cached_eth_addr4, MACADDRLEN))
++			return cached_dev4;
++	}
+ #endif
+-	else
+-		return NULL;
++	return NULL;
+ }
+ #endif
+ #endif

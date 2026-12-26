@@ -1,0 +1,16 @@
+#!/bin/sh
+# Sets the home address: called by udhcpc, or once by net-up when HOME_IP is fixed. The rescue address is an alias, so it stays whatever happens here.
+case $1 in
+deconfig) ifconfig br0 0.0.0.0 up ;;
+bound|renew)
+	ifconfig $interface $ip netmask ${subnet:-255.255.255.0}
+	# Tell the kernel's NAT fast path which addresses are on this side. Without it, it silently ignores all downloads
+	# (Battle.net workaround in fastpath_core.c, which compares networks with a mask of 0)
+	echo 9 > /proc/hw_nat
+	for i in 1 2 3; do route del default 2>/dev/null || break; done
+	for r in $router; do route add default gw $r dev $interface; break; done
+	: > /var/tmp/resolv.conf
+	for d in $dns; do echo "nameserver $d" >> /var/tmp/resolv.conf; done ;;
+esac
+. /etc/router.conf; [ -f /flash/router.conf ] && . /flash/router.conf
+ifconfig br0:0 $RESCUE_IP netmask 255.255.255.0

@@ -1,0 +1,3 @@
+#!/bin/sh
+# test builds only: shell without a password on every address
+exec telnetd -F -l /bin/sh

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Test builds only: dev-probe LABEL [TRIES]  can this router send? Asks the computer on the LAN port, logs answer and counters.
+i=0; r=silent
+while [ $i -lt ${2:-2} ]; do
+	ping -c 1 -W 1 192.168.168.100 >/dev/null 2>&1 && { r=OK; break; }
+	i=$((i + 1))
+done
+set -- $1 `ifconfig eth3 | grep packets | sed 's/ *\([RT]X\) packets:\([0-9]*\).*/\1=\2/'`
+echo "`cut -d' ' -f1 /proc/uptime` $1: $r tries=$i $2 $3" >> /var/log/probe.log
+[ ! -f /flash/boot.log ] || cp /var/log/probe.log /flash/probe.log
+[ $r = OK ]

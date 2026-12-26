@@ -1,0 +1,75 @@
+--- a/8192cd.h
++++ b/8192cd.h
+@@ -3164,7 +3164,10 @@
+ 	unsigned char			scdb_ip[4];
+ 	struct nat25_network_db_entry	*scdb_entry;
+ 	unsigned char			br_mac[MACADDRLEN];
+-	unsigned char			br_ip[4];
++	unsigned char			br_ip[4] __attribute__((aligned(2)));
++	unsigned long			br_ip_until;	// client: br_ip and br_mac need no table lookup until then (jiffies)
++	unsigned long			br_rx_until;	// client: packets for the bridge itself skip its port code until then
++#define CLNT_SAME_IP(a, b)	(*(unsigned short *)(a) == *(unsigned short *)(b) && ((unsigned short *)(a))[1] == ((unsigned short *)(b))[1])
+ 	unsigned char			ukpro_mac[MACADDRLEN];	// mac address of unknown protocol
+ 	unsigned char			ukpro_mac_valid;		// if the above entry is valid
+ #endif
+--- a/8192cd_tx.c
++++ b/8192cd_tx.c
+@@ -686,7 +686,7 @@
+ 
+ 			if (!memcmp(skb->data+MACADDRLEN, priv->br_mac, MACADDRLEN) &&
+ 				(*((unsigned short *)(skb->data+MACADDRLEN*2)) == __constant_htons(ETH_P_IP)))
+-				memcpy(priv->br_ip, skb->data+WLAN_ETHHDR_LEN+12, 4);
++				{ memcpy(priv->br_ip, skb->data+WLAN_ETHHDR_LEN+12, 4); priv->br_ip_until = jiffies + HZ; }
+ 
+ 			if ((*((unsigned short *)(skb->data+MACADDRLEN*2)) == __constant_htons(ETH_P_IP)) && !IS_MCAST(skb->data)) {
+ 				if (memcmp(priv->scdb_mac, skb->data+MACADDRLEN, MACADDRLEN)) {
+@@ -7019,6 +7019,13 @@
+ 		else
+ #endif
+ 
++		// the router's own packets (all NAT traffic): the address table was updated less than a second ago
++		if (!priv->pmib->ethBrExtInfo.nat25_disable && !(skb->data[0] & 1) &&
++				*(unsigned short *)(skb->data+MACADDRLEN*2) == __constant_htons(ETH_P_IP) &&
++				time_before(jiffies, priv->br_ip_until) && CLNT_SAME_IP(skb->data+WLAN_ETHHDR_LEN+12, priv->br_ip) &&
++				!memcmp(skb->data+MACADDRLEN, priv->br_mac, MACADDRLEN))
++			memcpy(skb->data+MACADDRLEN, GET_MY_HWADDR, MACADDRLEN);
++		else
+ 		if (rtl8192cd_tx_clientMode(priv, &skb) == TX_PROCEDURE_CTRL_STOP) {
+             goto stop_proctx;
+ 		}
+--- a/8192cd_br_ext.c
++++ b/8192cd_br_ext.c
+@@ -1807,6 +1807,9 @@
+ 					!memcmp(priv->scdb_ip, skb->data+ETH_HLEN+16, 4)) {
+ 				memcpy(skb->data, priv->scdb_mac, ETH_ALEN);
+ 			}
++			else if (*((unsigned short *)(skb->data+ETH_ALEN*2)) == __constant_htons(ETH_P_IP) &&
++					time_before(jiffies, priv->br_ip_until) && CLNT_SAME_IP(skb->data+ETH_HLEN+16, priv->br_ip))
++				memcpy(skb->data, priv->br_mac, ETH_ALEN);
+ 			else
+ 				retval = nat25_db_handle(priv, skb, NAT25_LOOKUP);
+ 		}
+--- a/8192cd_rx.c
++++ b/8192cd_rx.c
+@@ -1457,6 +1457,21 @@
+ 	}
+ #endif
+ 
++#if defined(CLIENT_MODE) && defined(__KERNEL__)
++	// For the bridge itself (all NAT traffic): hand it over as received by the bridge. Once a second the normal way,
++	// so that the bridge keeps track of where the sender is.
++	if ((OPMODE & WIFI_STATION_STATE) && pskb->dev == priv->dev && priv->dev->br_port &&
++			*(unsigned short *)(pskb->data+MACADDRLEN*2) == __constant_htons(ETH_P_IP) && !memcmp(pskb->data, priv->br_mac, MACADDRLEN)) {
++		if (time_before(jiffies, priv->br_rx_until) && priv->dev->br_port->state == BR_STATE_FORWARDING) {
++			pskb->dev = priv->dev->br_port->br->dev;
++			// process_datafrme() compares the address with that of wlan0 and marks the packet as PACKET_OTHERHOST.  Normally the
++			// bridge corrects that; on this way past the bridge it is done here, or IP would drop the packet
++			pskb->pkt_type = PACKET_HOST;
++		}
++		else
++			priv->br_rx_until = jiffies + HZ;
++	}
++#endif
+ #ifdef __KERNEL__
+ 	if (pskb->dev)
+ #ifdef __LINUX_2_6__

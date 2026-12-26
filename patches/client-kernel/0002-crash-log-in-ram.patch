@@ -1,0 +1,89 @@
+--- a/arch/rlx/kernel/setup.c
++++ b/arch/rlx/kernel/setup.c
+@@ -536,12 +536,17 @@
+ }
+ 
+ extern void bsp_init (void);
++extern unsigned long ramlog_phys;
+ 
+ void __init setup_arch(char **cmdline_p)
+ {
+ 	cpu_probe();
+ 	bsp_init();
+ 
++	/* the last 64 KB hold the crash log, see kernel/printk_log.c */
++	boot_mem_map.map[0].size -= 0x10000;
++	ramlog_phys = boot_mem_map.map[0].addr + boot_mem_map.map[0].size;
++
+ #ifdef CONFIG_EARLY_PRINTK
+ 	setup_early_printk();
+ #endif
+--- a/kernel/printk_log.c
++++ b/kernel/printk_log.c
+@@ -33,6 +33,7 @@
+ #include <linux/bootmem.h>
+ #include <linux/syscalls.h>
+ #include <linux/kexec.h>
++#include <linux/proc_fs.h>
+ 
+ #include <asm/uaccess.h>
+ 
+@@ -562,8 +563,58 @@
+ }
+ #endif
+ 
++/*
++ * Crash log: kernel messages are also written to the last 64 KB of RAM (kept out of the memory map by arch_mem_init),
++ * uncached, so they survive a warm restart. /proc/lastlog shows those of the previous run.
++ */
++struct ramlog { unsigned int magic, pos; char text[32768 - 8]; };
++#define RAMLOG_MAGIC	0x4c4f4721
++unsigned long ramlog_phys;	/* 0 until memory is known */
++static int ramlog_ready;
++
++static void ramlog_char(char c)
++{
++	volatile struct ramlog *cur = (void *)(0xa0000000 + ramlog_phys), *old = cur + 1;
++	int i;
++
++	if (!ramlog_phys)
++		return;
++	if (!ramlog_ready) {
++		ramlog_ready = 1;
++		old->magic = cur->magic; old->pos = cur->pos;
++		for (i = 0; i < sizeof(cur->text); i += 4)
++			*(volatile unsigned int *)(old->text + i) = *(volatile unsigned int *)(cur->text + i);
++		cur->magic = RAMLOG_MAGIC; cur->pos = 0;
++	}
++	if (cur->pos < sizeof(cur->text))	/* keep the beginning: the first crash is the interesting one */
++		cur->text[cur->pos++] = c;
++}
++
++static int lastlog_read(char *page, char **start, off_t off, int count, int *eof, void *data)
++{
++	volatile struct ramlog *old = (volatile struct ramlog *)(0xa0000000 + ramlog_phys) + 1;
++	int i, n = old->magic == RAMLOG_MAGIC && old->pos <= sizeof(old->text) ? old->pos : 0;
++
++	n = n > off ? min((int)(n - off), min(count, 3000)) : 0;
++	for (i = 0; i < n; i++)
++		page[i] = old->text[off + i];
++	*start = page;
++	if (!n)
++		*eof = 1;
++	return n;
++}
++
++static int __init lastlog_init(void)
++{
++	panic_printk("boot\n");		/* make sure the previous log is saved now */
++	create_proc_read_entry("lastlog", 0400, NULL, lastlog_read, NULL);
++	return 0;
++}
++late_initcall(lastlog_init);
++
+ static void emit_log_char(char c,int prt_to_con)
+ {
++	ramlog_char(c);
+ 	LOG_BUF(log_end) = c;
+ 	log_end++;
+ 	if (log_end - log_start > log_buf_len)

@@ -1,0 +1,76 @@
+--- a/8812_hw.c
++++ b/8812_hw.c
+@@ -2370,6 +2370,41 @@
+ 
+ |ID=0x04|SEQ|STA1 MACID(1B)|Tx_ok1(2B)|Tx_fail1(2B)|initial rate1(1B)|STA2 MACID(1B)|Tx_ok2(2B)|Tx_fail2(2B)|Initial rate2(1B)|Len=12(1B)|FF(1B)|
+ */
++extern struct stat_info *get_macidinfo(struct rtl8192cd_priv *priv, unsigned int aid);
++extern void txrpt_handler_8812(struct rtl8192cd_priv *priv, struct tx_rpt *report, struct stat_info *pstat);
++unsigned int clnt_fw_report[4];	// 5 GHz firmware: reports, last rate code (bit 7: short GI), sent, failed
++
++// The firmware in data_rtl8812fw_n.c does not use the mailbox read below: it puts its messages into the receive FIFO, as
++// packets with bit 28 of Dword2 set.  Payload: ID, sequence number, then the same bytes as in the mailbox.
++void C2H_packet_8812(struct rtl8192cd_priv *priv, unsigned char *p, unsigned int len)
++{
++	int j;
++
++	if ((len < 14) || (p[0] != C2H_8812_TX_REPORT))
++		return;
++	for (j = 0, p += 2; j < 2; j++, p += 6) {
++		struct tx_rpt rpt;
++		struct stat_info *pstat;
++
++		if ((p[0] == 0) || (p[0] == 0xff))
++			continue;
++		rpt.macid = p[0];
++		rpt.txok = (p[2] << 8) | p[1];
++		rpt.txfail = (p[4] << 8) | p[3];
++		rpt.initil_tx_rate = p[5];
++		clnt_fw_report[0]++;
++		clnt_fw_report[1] = p[5];
++		clnt_fw_report[2] += rpt.txok;
++		clnt_fw_report[3] += rpt.txfail;
++		pstat = get_macidinfo(priv, rpt.macid);
++		if (pstat) {
++			priv->net_stats.tx_errors += rpt.txfail;
++			pstat->tx_fail += rpt.txfail;
++			txrpt_handler_8812(priv, &rpt, pstat);
++		}
++	}
++}
++
+ void C2H_isr_8812(struct rtl8192cd_priv *priv)
+ {
+ 	struct tx_rpt rpt1;
+--- a/8192cd_rx.c
++++ b/8192cd_rx.c
+@@ -5001,6 +5001,13 @@
+ 			rx_pkt_exception(priv, cmd);
+ 			goto rx_reuse;
+ 		}
++#if defined(CONFIG_RTL_8812_SUPPORT) && defined(TXREPORT)
++		else if ((GET_CHIP_VER(priv) == VERSION_8812E) && (get_desc(pdesc->Dword2) & BIT(28))) {
++			extern void C2H_packet_8812(struct rtl8192cd_priv *priv, unsigned char *p, unsigned int len);
++			C2H_packet_8812(priv, pskb->data, cmd & RX_PktLenMask);
++			goto rx_reuse;
++		}
++#endif
+ #if defined(CONFIG_RTL_88E_SUPPORT) && defined(TXREPORT)
+ 		else if ((GET_CHIP_VER(priv)==VERSION_8188E) && 
+ 			(((get_desc(pdesc->Dword3) >> RXdesc_88E_RptSelSHIFT) & RXdesc_88E_RptSelMask) == 2)) {
+--- a/8192cd_proc.c
++++ b/8192cd_proc.c
+@@ -2468,6 +2468,13 @@
+ 	if (m)	idx += sprintf(tmp+idx, "%d min ", m);
+ 	idx += sprintf(tmp+idx, "%d sec ", n);
+ 	PRINT_SINGL_ARG("    link_time: ", tmp, "%s");
++#ifdef CONFIG_RTL_8812_SUPPORT
++	if (GET_CHIP_VER(priv) == VERSION_8812E) {
++		extern unsigned int clnt_fw_report[4];
++		PRINT_ONE("    fw_report: ", "%s", 0); PRINT_ONE(clnt_fw_report[0], "%u ", 0); PRINT_ONE(clnt_fw_report[1], "rate 0x%x ", 0);
++		PRINT_ONE(clnt_fw_report[2], "sent %u ", 0); PRINT_ONE(clnt_fw_report[3], "failed %u", 1);
++	}
++#endif
+ 	CHECK_LEN_B;
+ 
+ 	if (pstat->private_ie_len) {

@@ -1,0 +1,28 @@
+--- a/arch/rlx/kernel/module.c
++++ b/arch/rlx/kernel/module.c
+@@ -56,6 +56,8 @@
+ 
+ static char big_module_area[BIG_MODULE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+ static int big_module_used;
++extern char __hot_text_end[];	/* vmlinux.lds.S */
++#define ICACHE_SPAN		(64 * 1024)
+ 
+ void *module_alloc(unsigned long size)
+ {
+@@ -63,12 +65,14 @@
+ 	if (!size)
+ 		return NULL;
+ 	if (size >= BIG_MODULE_MIN) {
+-		if (big_module_used || size > BIG_MODULE_SIZE) {
++		/* continue where the kernel's own per-packet code ends in the instruction cache */
++		unsigned long pad = ((unsigned long)__hot_text_end - (unsigned long)big_module_area) & (ICACHE_SPAN - 32);
++		if (big_module_used || size + pad > BIG_MODULE_SIZE) {
+ 			printk(KERN_ERR "module_alloc: no room for %lu bytes\n", size);
+ 			return NULL;
+ 		}
+ 		big_module_used = 1;
+-		return big_module_area;
++		return big_module_area + pad;
+ 	}
+ 	return (void *)__get_free_pages(GFP_KERNEL | __GFP_COMP, get_order(size));
+ }

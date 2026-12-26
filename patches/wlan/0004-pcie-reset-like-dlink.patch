@@ -1,0 +1,46 @@
+--- a/8192cd_host.c
++++ b/8192cd_host.c
+@@ -651,10 +651,8 @@
+ 		REG32(0xb800350c) |=  (0x10);   //PERST=1
+ 
+           #else
+-		REG32(0xb8000040)|=0x300;
+-		REG32(PEFGHCNR_REG) &= ~(0x1000);	/*port F bit 4 */
+-		REG32(PEFGHDIR_REG) |= (0x1000);	/*port F bit 4 */
+-		REG32(PEFGHDAT_REG) |=  (0x1000);   //PERST=1
++		/* DIR-842: leave the port F pins alone, they control the RTL8367R switch. Like D-Link's own driver,
++		   which resets this slot with port B bit 2 only (PCIE_Device_PERST) */
+           #endif
+ 	}
+ 	#endif
+@@ -739,7 +737,7 @@
+ 		if ((REG32(BSP_REVR) >= BSP_RTL8198_REVISION_B) || ((REG32(BSP_REVR) & 0xFFFFF000) == BSP_RTL8197D)) 
+ 		#endif
+ 		{
+-			HostPCIe_SetPhyMdioWrite(portnum, 0, 0xD086);  //bokai tell, and fix
++			HostPCIe_SetPhyMdioWrite(portnum, 0, 0xD087);  //bokai tell, and fix
+ 
+ 			HostPCIe_SetPhyMdioWrite(portnum, 1, 0x0003);
+ 			HostPCIe_SetPhyMdioWrite(portnum, 2, 0x4d19);   ///1119 bokai
+@@ -756,18 +754,15 @@
+ 			
+ 				if ((REG32(0xb8000008)&0x2000000)==0x2000000)  //40MHz
+ 				{
+-					HostPCIe_SetPhyMdioWrite(portnum, 4, 0x7C00);
+-					HostPCIe_SetPhyMdioWrite(portnum, 5, 0x09DB);   //40M  //1119 bokai
+-					HostPCIe_SetPhyMdioWrite(portnum, 6, 0x4048);   //40M
++					HostPCIe_SetPhyMdioWrite(portnum, 5, 0x0BCB);   //40M  //1119 bokai
++					HostPCIe_SetPhyMdioWrite(portnum, 6, 0x2148);   //40M
+ 					HostPCIe_SetPhyMdioWrite(portnum, 7, 0x41ff);
+ 					HostPCIe_SetPhyMdioWrite(portnum, 8, 0x13F6); 
+ 				}
+ 				else //25MHz
+ 				{
+ 					printk("98 - 25MHz Clock Source\n");
+-					HostPCIe_SetPhyMdioWrite(portnum, 4, 0x7000);
+-					HostPCIe_SetPhyMdioWrite(portnum, 5, 0x0B13); 
+-					HostPCIe_SetPhyMdioWrite(portnum, 6, 0xf048);  //25M
++					HostPCIe_SetPhyMdioWrite(portnum, 6, 0xf848);  //25M
+ 					HostPCIe_SetPhyMdioWrite(portnum, 7, 0xa7ff);  //-0.5%
+ 					HostPCIe_SetPhyMdioWrite(portnum, 8, 0x0c56);  
+ 				

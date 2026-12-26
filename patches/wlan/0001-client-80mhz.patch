@@ -1,0 +1,29 @@
+--- a/8192cd.h
++++ b/8192cd.h
+@@ -880,6 +880,10 @@
+ };
+ #endif
+ 
++// dot11Bss.t_stamp[1] bits 5-7: channel width of the BSS (_HT_CHANNEL_WIDTH)
++#define BSS_BW_SHIFT	5
++#define BSS_BW_MASK		0x7
++
+ #ifdef SW_TX_QUEUE
+ #define CHECK_DEC_AGGN		0
+ #define CHECK_INC_AGGN		1
+--- a/8192cd_sme.c
++++ b/8192cd_sme.c
+@@ -11003,6 +11003,13 @@
+ 	if ((p !=  NULL) && (len <= sizeof(struct vht_cap_elmt))) {
+ 		priv->site_survey.bss[index].network |= WIRELESS_11AC;
+ 	}
++
++	// AP operates at 80 MHz? Recorded in t_stamp[1] bits 5-7 for clnt_switch_chan_to_bss()
++	p = get_ie(pframe + WLAN_HDR_A3_LEN + _BEACON_IE_OFFSET_, EID_VHTOperation, &len,
++			pfrinfo->pktlen - WLAN_HDR_A3_LEN - _BEACON_IE_OFFSET_);
++	priv->site_survey.bss[index].t_stamp[1] &= ~(BSS_BW_MASK << BSS_BW_SHIFT);
++	if ((p !=  NULL) && (len <= sizeof(struct vht_oper_elmt)) && (p[2] == 1))
++		priv->site_survey.bss[index].t_stamp[1] |= (HT_CHANNEL_WIDTH_80 << BSS_BW_SHIFT);
+ #endif
+ 	p = get_ie(pframe + WLAN_HDR_A3_LEN + _BEACON_IE_OFFSET_, _HT_IE_, &len,
+ 			pfrinfo->pktlen - WLAN_HDR_A3_LEN - _BEACON_IE_OFFSET_);

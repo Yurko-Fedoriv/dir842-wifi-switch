@@ -1,0 +1,228 @@
+--- /dev/null
++++ b/bsp/hot-text.lds.h
+@@ -0,0 +1,82 @@
++/*
++ * Functions that run for every forwarded packet (chosen by call count), so that they lie side by side and do
++ * not push each other out of the 64 KB instruction cache.  HOT_IMEM: the ones for the 16 KB of on-chip memory, next to
++ * the Ethernet driver.  The WLAN driver has its own list (hot.lds) and is loaded where HOT_TEXT ends, cache-wise.
++ */
++#define HOT_IMEM	\
++		*(.text.memcmp)	\
++		*(.text.__lshrdi3)	\
++		*(.text.kmem_cache_alloc)	\
++		*(.text.kmem_cache_free)	\
++		*(.text.enter_fast_path)	\
++		*(.text.FastPath_Enter)	\
++		*(.text.fast_path_pre_process_check)	\
++		*(.text.fast_path_post_process_xmit_check)	\
++		*(.text.__nf_conntrack_find)	\
++		*(.text.rtl_nf_conntrack_in)	\
++		*(.text.tcp_in_window)	\
++		*(.text.__hash_conntrack)	\
++		*(.text.nf_ct_get_tuple)	\
++		*(.text.nf_conntrack_find_get)	\
++		*(.text.ip_finish_output3)
++
++#define HOT_TEXT	\
++		*(.text.ip_route_input)	\
++		*(.text.rlx_dma_cache_wback_inv)	\
++		*(.text.__br_fdb_get)	\
++		*(.text.free_block)	\
++		*(.text.local_bh_enable)	\
++		*(.text.local_bh_disable)	\
++		*(.text.__kfree_skb)	\
++		*(.text.skb_pull)	\
++		*(.text.rtl_get_skb_dev)	\
++		*(.text.skb_push)	\
++		*(.text.cache_alloc_refill)	\
++		*(.text.netif_receive_skb)	\
++		*(.text.dev_alloc_8190_skb)	\
++		*(.text.dst_release)	\
++		*(.text.skb_release_head_state)	\
++		*(.text.skb_release_data)	\
++		*(.text.dev_kfree_skb_any)	\
++		*(.text.rtl_skb_mac_header)	\
++		*(.text.rtl_set_skb_pppoe_flag)	\
++		*(.text.rtl_netif_receive_skb_hooks)	\
++		*(.text.rtl865x_ipMulticastFastFwd)	\
++		*(.text.filter_enter)	\
++		*(.text.eth_type_trans)	\
++		*(.text.check_and_pull_pppoe_hdr)	\
++		*(.text.ipv4_pkt_to_tuple)	\
++		*(.text.rtl_ip_hdr)	\
++		*(.text.rtl_get_skb_dev_name)	\
++		*(.text.tcp_pkt_to_tuple)	\
++		*(.text.rtl_skb_dst_check)	\
++		*(.text.rtl_set_skb_ip_summed)	\
++		*(.text.rtl_set_skb_dev)	\
++		*(.text.rtl_ip_route_input)	\
++		*(.text.fastpath_set_qos_mark)	\
++		*(.text.fast_pppoe_xmit)	\
++		*(.text.fast_path_before_nat_check)	\
++		*(.text.consume_skb)	\
++		*(.text.is_rtl8190_priv_buf)	\
++		*(.text.free_rtl8190_priv_buf)	\
++		*(.text.skb_trim)	\
++		*(.text.skb_put)	\
++		*(.text.raise_softirq_irqoff)	\
++		*(.text.dev_kfree_skb_irq)	\
++		*(.text.__tasklet_hi_schedule)	\
++		*(.text.note_interrupt)	\
++		*(.text.idle_cpu)	\
++		*(.text.unmask_rlx_vec_irq)	\
++		*(.text.rlx_do_lopi_IRQ)	\
++		*(.text.mask_rlx_vec_irq)	\
++		*(.text.irq_exit)	\
++		*(.text.irq_enter)	\
++		*(.text.handle_percpu_irq)	\
++		*(.text.handle_IRQ_event)	\
++		*(.text.rcu_bh_qsctr_inc)	\
++		*(.text.__do_softirq)	\
++		*(.text.tasklet_hi_action)	\
++		*(.text.do_softirq)	\
++		*(.text._local_bh_enable)	\
++		*(.text.__ashldi3)	\
++		*(.text.ipt_do_table)
+--- a/bsp/vmlinux.lds.S
++++ b/bsp/vmlinux.lds.S
+@@ -1,4 +1,5 @@
+ #include <asm/asm-offsets.h>
++#include "hot-text.lds.h"
+ #include <asm-generic/vmlinux.lds.h>
+ 
+ #undef mips
+@@ -80,6 +81,26 @@
+ 		SCHED_TEXT
+ 		LOCK_TEXT
+ 		KPROBES_TEXT
++		/* on-chip instruction memory; before the catch-all below, or that would take these functions */
++		. = ALIGN(8192*4);
++		__iram = . ;
++		*(.iram-gen)		/* general usage (essential) */
++		*(.iram-fwd)            /* general packet forwarding used */
++		*(.iram-rtkwlan)	/* realtek wlan driver */
++		*(.iram-l2-fwd)         /* L2 packet forwarding */
++		*(.iram-l34-fwd)        /* L34 packet forwarding */
++		*(.iram-tx)		/* protocol stack TX */
++		*(.iram-extdev)		/* ROMEDRV extension device fwd */
++		*(.iram-crypto)		/* authetication / crypto-engine */
++		*(.iram-rtkusb)		/* usb */	
++		*(.iram-voip)		/* voip */
++		*(.iram)		/* other usage */
++		HOT_IMEM
++		*(.iram.1)
++		__iram_end = .;		/* help programmer know the iram size */
++		. = ALIGN(16384);
++		HOT_TEXT
++		__hot_text_end = .;
+ 		*(.text.*)
+ 		*(.fixup)
+ 		*(.gnu.warning)
+@@ -158,106 +179,7 @@
+ 		*(__dbe_table)
+ 		__stop___dbe_table = .;
+ 	}
+-	/* jasonwang0413*/
+-   	. = ALIGN(8192*4);
+-   	__iram = . ;
+-   	.iram        :
+-   	{
+-#ifdef CONFIG_RTK_VOIP
+-		__imem_G729_START = .;
+-		*(.Cor_h_Xs)		/* G.729enc only start*/
+-		*(.g729_crossconvs)
+-		*(.Chebps_1xs)		/* G.729enc only end*/
+-		
+-		*(.agcs)		/* G.729dec only start*/
+-		*(.preemphasiss)	/* G.729dec only end*/
+-		
+-		*(.g729_crosscorrs)	/* G.729 comm start*/
+-		*(.Pred_lt_3s)
+-		*(.filters)		/* G.729 comm end*/
+-
+-#if 1
+-		/* g729 codec */
+-		*(.Pre_Process2s)
+-		*(.Cor_hs)
+-		*(.D4i40_17_fasts)
+-		*(.Corr_xy2s)
+-		*(.imem8K)
+-		*(.imem16K)
+-		*(.imem32K)
+-		*(.utility)
+-		*(.memset)
+-		*(.preemphasiss)
+-		*(.g729_utils)
+-		*(.dspfuncs)
+-#endif
+-#if 1
+-		*(.Decod_ACELPs)
+-		*(.Decod_ld8a_sub1s)
+-		*(.Decod_ld8a_sub2s)
+-		*(.bit2parm)
+-		*(.Post_Processs)
+-		*(.Post_Filters)
+-		*(.Int_qlpcs)
+-#endif
+-		__imem_G729_END = .;
+-		
+-		__imem_common_start = .;
+-		*(.basic_ops)
+-		*(.oper_32bs)
+-		__imem_common_end = .;
+-
+-#if 0
+-		__imem_LEC_START = .;
+-		*(.lec_fir_asm)
+-		*(.lec_lec_adapt_asm)
+-		*(.lec_lec_process)
+-		__imem_LEC_END = .;
+-#endif
+-
+-#if 0
+-		__imem_ISR_START = .;
+-		*(.bus_pcm_isr)
+-		*(.bus_iis_isr)
+-		__imem_ISR_END = .;
+-#endif
+-
+-#if 0
+-		*(.dtmf_dec)
+-		*(.dtmf_dec1)
+-		*(.fsk_dec)
+-		*(.fsk_dec1)
+-#endif
+-		
+-		__imem_G7231_START = .;
+-		*(.crossconv2s)		/* G.723enc only start */
+-		*(.crossconvs)
+-		*(.convols)
+-		*(.EvalPolys)		/* G.723enc only end */
+-		
+-		*(.Comp_Ens)		/* G.723dec only */
+-		
+-		*(.Get_Rezs)
+-		*(.Sqrt_lbcs)
+-		*(.Vec_Norms)
+-		*(.crosscorrs)
+-		__imem_G7231_END = .;
+-		
+-#endif
+-		*(.iram-gen)		/* general usage (essential) */
+-		*(.iram-fwd)            /* general packet forwarding used */
+-		*(.iram-rtkwlan)	/* realtek wlan driver */
+-		*(.iram-l2-fwd)         /* L2 packet forwarding */
+-		*(.iram-l34-fwd)        /* L34 packet forwarding */
+-		*(.iram-tx)		/* protocol stack TX */
+-		*(.iram-extdev)		/* ROMEDRV extension device fwd */
+-		*(.iram-crypto)		/* authetication / crypto-engine */
+-		*(.iram-rtkusb)		/* usb */	
+-		*(.iram-voip)		/* voip */
+-		*(.iram)		/* other usage */
+-		*(.iram.1)
+-		__iram_end = .;		/* help programmer know the iram size */
+-   	}
++	/* .iram is part of .text now, see HOT_IMEM */
+ 
+ 
+   

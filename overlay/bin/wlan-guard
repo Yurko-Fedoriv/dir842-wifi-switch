@@ -1,0 +1,9 @@
+#!/bin/sh
+# Start Wi-Fi. If the router did not survive the last 3 attempts, leave 10 minutes to reach it by cable before trying again.
+n=`cat /flash/wlan-trying 2>/dev/null`; n=${n:-0}
+[ $n -lt 3 ] || { echo "wlan-guard: Wi-Fi took the router down $n times, next try in 10 minutes" | tee /var/log/wlan-guard; sleep 600; }
+echo $((n + 1)) > /flash/wlan-trying; sync
+wlan-up > /var/log/wlan-up 2>&1
+wlan-keep &
+sleep 60
+rm -f /flash/wlan-trying; sync

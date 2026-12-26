@@ -1,0 +1,57 @@
+--- a/8192cd_tx.c
++++ b/8192cd_tx.c
+@@ -689,7 +689,10 @@
+ 				{ memcpy(priv->br_ip, skb->data+WLAN_ETHHDR_LEN+12, 4); priv->br_ip_until = jiffies + HZ; }
+ 
+ 			if ((*((unsigned short *)(skb->data+MACADDRLEN*2)) == __constant_htons(ETH_P_IP)) && !IS_MCAST(skb->data)) {
+-				if (memcmp(priv->scdb_mac, skb->data+MACADDRLEN, MACADDRLEN)) {
++				// Compare the IP address too: several can share one MAC.  By MAC alone only one of their table entries is renewed,
++				// and packets for the others are dropped once theirs has run out
++				if (memcmp(priv->scdb_mac, skb->data+MACADDRLEN, MACADDRLEN) ||
++						memcmp(priv->scdb_ip, skb->data+WLAN_ETHHDR_LEN+12, 4)) {
+ 					if ((priv->scdb_entry = (struct nat25_network_db_entry *)scdb_findEntry(priv,
+ 								skb->data+MACADDRLEN, skb->data+WLAN_ETHHDR_LEN+12)) != NULL) {
+ 						memcpy(priv->scdb_mac, skb->data+MACADDRLEN, MACADDRLEN);
+@@ -7012,7 +7015,8 @@
+ 				memcmp(skb->data+MACADDRLEN, priv->br_mac, MACADDRLEN) &&
+ 				*((unsigned short *)(skb->data+MACADDRLEN*2)) != __constant_htons(ETH_P_8021Q) &&
+ 				*((unsigned short *)(skb->data+MACADDRLEN*2)) == __constant_htons(ETH_P_IP) &&
+-				!memcmp(priv->scdb_mac, skb->data+MACADDRLEN, MACADDRLEN) && priv->scdb_entry) {
++				!memcmp(priv->scdb_mac, skb->data+MACADDRLEN, MACADDRLEN) && priv->scdb_entry &&
++				!memcmp(priv->scdb_ip, skb->data+WLAN_ETHHDR_LEN+12, 4)) {
+ 			memcpy(skb->data+MACADDRLEN, GET_MY_HWADDR, MACADDRLEN);
+ 			priv->scdb_entry->ageing_timer = jiffies;
+ 		}
+--- a/8192cd_br_ext.c
++++ b/8192cd_br_ext.c
+@@ -1077,6 +1077,10 @@
+ #endif
+ 					__nat25_db_network_lookup_and_replace(priv, skb, networkAddr);
+ 
++					// Direct question for an address that is not in the table (after a restart): pass it on to all wired devices
++					if (arp->ar_op == __constant_htons(ARPOP_REQUEST) && !memcmp(skb->data, GET_MY_HWADDR, ETH_ALEN))
++						memset(skb->data, 0xff, ETH_ALEN);
++
+ 					// change to ARP target mac address to Lookup result
+ 					arp_ptr = (unsigned char *)(arp + 1);
+ 					arp_ptr += (arp->ar_hln + arp->ar_pln);
+@@ -2206,7 +2210,7 @@
+ 	while (db != NULL)
+ 	{
+ 		if(!memcmp(db->networkAddr, networkAddr, MAX_NETWORK_ADDR_LEN))
+-			return (void *)db;
++			return memcmp(db->macAddr, macAddr, ETH_ALEN) ? NULL : (void *)db;	// moved to another device: enter it anew
+ 
+ 		db = db->next_hash;
+ 	}
+--- a/8192cd_br_ext.h
++++ b/8192cd_br_ext.h
+@@ -15,7 +15,7 @@
+ 
+ #define NAT25_HASH_BITS		4
+ #define NAT25_HASH_SIZE		(1 << NAT25_HASH_BITS)
+-#define NAT25_AGEING_TIME	300
++#define NAT25_AGEING_TIME	86400	// originally 300: devices that rarely send stay reachable. An outdated entry does no harm
+ 
+ #ifdef CL_IPV6_PASS
+ #define MAX_NETWORK_ADDR_LEN	17

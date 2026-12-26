@@ -1,0 +1,177 @@
+--- a/arch/rlx/kernel/module.c
++++ b/arch/rlx/kernel/module.c
+@@ -29,6 +29,8 @@
+ #include <linux/string.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mm.h>
++#include <linux/gfp.h>
+ #include <linux/spinlock.h>
+ #include <asm/pgtable.h>	/* MODULE_START */
+ 
+@@ -43,33 +45,47 @@
+ static LIST_HEAD(dbe_list);
+ static DEFINE_SPINLOCK(dbe_lock);
+ 
++/*
++ * Modules go into directly mapped memory (KSEG0), not vmalloc space: the WLAN driver gives its static buffers
++ * to the hardware with virt_to_bus(), and unmapped code also avoids TLB misses. That driver has over 8 MB of
++ * static buffers, more than the page allocator can provide in one piece, so its space is reserved here. It costs
++ * no more than building the driver in. The driver cannot be unloaded, so the area is handed out once.
++ */
++#define BIG_MODULE_SIZE		(9728 * 1024)
++#define BIG_MODULE_MIN		(1024 * 1024)
++
++static char big_module_area[BIG_MODULE_SIZE] __attribute__((aligned(PAGE_SIZE)));
++static int big_module_used;
++
+ void *module_alloc(unsigned long size)
+ {
+-#ifdef MODULE_START
+-	struct vm_struct *area;
+-
+ 	size = PAGE_ALIGN(size);
+ 	if (!size)
+ 		return NULL;
+-
+-	area = __get_vm_area(size, VM_ALLOC, MODULE_START, MODULE_END);
+-	if (!area)
+-		return NULL;
+-
+-	return __vmalloc_area(area, GFP_KERNEL, PAGE_KERNEL);
+-#else
+-	if (size == 0)
+-		return NULL;
+-	return vmalloc(size);
+-#endif
++	if (size >= BIG_MODULE_MIN) {
++		if (big_module_used || size > BIG_MODULE_SIZE) {
++			printk(KERN_ERR "module_alloc: no room for %lu bytes\n", size);
++			return NULL;
++		}
++		big_module_used = 1;
++		return big_module_area;
++	}
++	return (void *)__get_free_pages(GFP_KERNEL | __GFP_COMP, get_order(size));
+ }
+ 
+ /* Free memory returned from module_alloc */
+ void module_free(struct module *mod, void *module_region)
+ {
+-	vfree(module_region);
+-	/* FIXME: If module_region == mod->init_region, trim exception
+-           table entries. */
++	struct page *page;
++
++	if (!module_region)
++		return;
++	if (module_region == (void *)big_module_area) {
++		big_module_used = 0;		/* loading failed, allow another try */
++		return;
++	}
++	page = virt_to_page(module_region);
++	__free_pages(page, compound_order(page));
+ }
+ 
+ int module_frob_arch_sections(Elf_Ehdr *hdr, Elf_Shdr *sechdrs,
+--- a/drivers/net/Makefile
++++ b/drivers/net/Makefile
+@@ -255,6 +255,7 @@
+ obj-$(CONFIG_USB_USBNET)        += usb/
+ obj-$(CONFIG_USB_ZD1201)        += usb/
+ 
++obj-y += wlan_glue.o
+ obj-y += wireless/
+ obj-$(CONFIG_NET_TULIP) += tulip/
+ obj-$(CONFIG_HAMRADIO) += hamradio/
+--- a/drivers/net/wireless/Makefile
++++ b/drivers/net/wireless/Makefile
+@@ -45,4 +45,4 @@
+ 
+ 
+ 
+-obj-$(CONFIG_RTL8192CD)         += rtl8192cd/
++obj-m += rtl8192cd/
+--- a/drivers/net/wlan_glue.c
++++ b/drivers/net/wlan_glue.c
+@@ -0,0 +1,66 @@
++/*
++ * Lets the Realtek WLAN driver be a module although the rest of this kernel expects it built in.
++ * Kernel code calls the functions below; the module registers the real implementations.
++ */
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/fs.h>
++#include <linux/netdevice.h>
++#include <linux/skbuff.h>
++#include <net/rtl/rtk_vlan.h>
++#include "wlan_glue.h"
++
++static struct wlan_glue_ops *ops;
++
++void wlan_glue_register(struct wlan_glue_ops *o)
++{
++	ops = o;
++}
++EXPORT_SYMBOL(wlan_glue_register);
++
++int is_rtl8190_priv_buf(unsigned char *head)
++{
++	return ops ? ops->is_priv_buf(head) : 0;
++}
++
++void free_rtl8190_priv_buf(unsigned char *head)
++{
++	if (ops)
++		ops->free_priv_buf(head);
++}
++
++struct net_device *get_shortcut_dev(unsigned char *da)
++{
++	return ops ? ops->shortcut_dev(da) : NULL;
++}
++
++void force_stop_wlan_hw(void)
++{
++	if (ops)
++		ops->force_stop();
++}
++
++/* /proc hooks used by D-Link's precompiled ncc_proc_init(); only its own daemon reads them */
++int repeater_stat_entry_read(char *page, char **start, off_t off, int count, int *eof, void *data)
++{
++	*eof = 1;
++	return 0;
++}
++
++int repeater_uplink_stat_entry_read(char *page, char **start, off_t off, int count, int *eof, void *data)
++{
++	*eof = 1;
++	return 0;
++}
++
++int repeater_stat_entry_write(struct file *file, const char *buffer, unsigned long count, void *data)
++{
++	return count;
++}
++
++/* built-in functions the module calls that were never exported */
++extern struct sk_buff *dev_alloc_8190_skb(unsigned char *data, int size);
++extern int rtk_vlan_support_enable;
++EXPORT_SYMBOL(dev_alloc_8190_skb);
++EXPORT_SYMBOL(rtl_add_vlan_info);
++EXPORT_SYMBOL(rtk_vlan_support_enable);
+--- a/drivers/net/wlan_glue.h
++++ b/drivers/net/wlan_glue.h
+@@ -0,0 +1,11 @@
++#ifndef _WLAN_GLUE_H
++#define _WLAN_GLUE_H
++struct net_device;
++struct wlan_glue_ops {
++	int (*is_priv_buf)(unsigned char *head);
++	void (*free_priv_buf)(unsigned char *head);
++	struct net_device *(*shortcut_dev)(unsigned char *da);
++	void (*force_stop)(void);
++};
++extern void wlan_glue_register(struct wlan_glue_ops *ops);
++#endif

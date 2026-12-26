@@ -1,0 +1,12 @@
+--- a/8192cd_cfg.h
++++ b/8192cd_cfg.h
+@@ -1842,7 +1842,8 @@
+ #define AUTH_TO			RTL_SECONDS_TO_JIFFIES(5)
+ #define ASSOC_TO		RTL_SECONDS_TO_JIFFIES(5)
+ #define FRAG_TO			RTL_SECONDS_TO_JIFFIES(20)
+-#define SS_TO			RTL_MILISECONDS_TO_JIFFIES(50)
++// longer than the usual beacon interval of 100 ms: with 50 ms, strong access points were often missed
++#define SS_TO			RTL_MILISECONDS_TO_JIFFIES(120)
+ #define SS_PSSV_TO		RTL_MILISECONDS_TO_JIFFIES(120)			// passive scan for 120 ms
+ 
+ 

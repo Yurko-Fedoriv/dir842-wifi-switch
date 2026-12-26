@@ -1,0 +1,7 @@
+# downloads, build results, and your own settings and keys
+/vendor/
+/build/
+/backup/
+/local/
+__pycache__/
+*.key

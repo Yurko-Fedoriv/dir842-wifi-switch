@@ -1,0 +1,107 @@
+--- a/8192cd_psk.c
++++ b/8192cd_psk.c
+@@ -3141,6 +3141,28 @@
+ 	ToDrv_SetGTK(priv);
+ }
+ 
++/*
++ * Take the group key out of decrypted key data: search all elements, because access points with fast roaming (802.11r)
++ * put others between the RSN element and the key.
++ */
++static int FindGTK(WPA_GLOBAL_INFO *pGblInfo, const unsigned char *p, int len)
++{
++	static const unsigned char GTK_KDE_OUI[] = { 0x00, 0x0F, 0xAC, 0x01 };
++	const unsigned char *end = p + len;
++
++	while (p + 2 <= end && p + 2 + p[1] <= end) {
++		if (p[0] == WPA_ELEMENT_ID && p[1] == 0)		// padding
++			break;
++		if (p[0] == WPA_ELEMENT_ID && p[1] > 6 && p[1] - 6 <= GTK_LEN && !memcmp(p + 2, GTK_KDE_OUI, 4)) {
++			pGblInfo->GN = p[6] & 0x03;
++			memcpy(pGblInfo->GTK[pGblInfo->GN], p + 8, p[1] - 6);
++			return 1;
++		}
++		p += 2 + p[1];
++	}
++	return 0;
++}
++
+ static void ClientEAPOLKeyRecvd(struct rtl8192cd_priv *priv, struct stat_info *pstat)
+ {
+ 	WPA_GLOBAL_INFO *pGblInfo = priv->wpa_global_info;
+@@ -3286,9 +3308,6 @@
+ 			if ((pStaInfo->RSNEnabled & PSK_WPA2) && (Message_DescType(pStaInfo->EapolKeyMsgRecvd) == desc_type_WPA2))
+ 			{
+ 				unsigned char decrypted_data[128];
+-				unsigned char GTK_KDE_OUI[] = { 0x00, 0x0F, 0xAC, 0x01 };
+-				unsigned char WPA_IE_OUI[] = { 0x00, 0x50, 0xF2, 0x01 };
+-				unsigned char *pGTK_KDE;
+ 				unsigned char *pKeyData;
+ 				unsigned short keyDataLength;
+ 
+@@ -3311,30 +3330,14 @@
+ 				//wpa2_hexdump("4-3 KeyData (Decrypted)",decrypted_data,keyDataLength);
+ 				if ( decrypted_data[0] == WPA2_ELEMENT_ID)
+ 				{
+-					pGTK_KDE = &decrypted_data[2] + (unsigned char)decrypted_data[1];
+-					if ( *pGTK_KDE == WPA2_ELEMENT_ID )
+-					{	// The second optional RSNIE is present
+-						DEBUG_ERR("client mode 4-3: The second optional RSNIE is present! Cannot handle it yet!\n");
++					// AES key wrap adds 8 bytes
++					if (!FindGTK(pGblInfo, decrypted_data, keyDataLength -
++							(Message_KeyDescVer(pStaInfo->EapolKeyMsgRecvd) == key_desc_ver1 ? 0 : 8))) {
++						DEBUG_ERR("client mode 4-3: no group key\n");
+ 						return;
+ 					}
+-					else if ( *pGTK_KDE == WPA_ELEMENT_ID )
+-					{
+-						// if contain RSN IE, skip it
+-						if (!memcmp((pGTK_KDE+2), WPA_IE_OUI, sizeof(WPA_IE_OUI)))
+-							pGTK_KDE += (unsigned char)*(pGTK_KDE+1) + 2;
+-
+-						if (!memcmp((pGTK_KDE+2), GTK_KDE_OUI, sizeof(GTK_KDE_OUI)))
+-						{
+-							// GTK Key Data Encapsulation Format
+-							unsigned char gtk_len = (unsigned char)*(pGTK_KDE+1) - 6;
+-							if (gtk_len > GTK_LEN) return;
+-							unsigned char keyID = (unsigned char)*(pGTK_KDE+6) & 0x03;
+-							pGblInfo->GN = keyID;
+-							memcpy(pGblInfo->GTK[keyID], (pGTK_KDE+8), gtk_len);
+-							toSetKey = 1;
+-							pGblInfo->GkeyReady = TRUE;
+-						}
+-					}
++					toSetKey = 1;
++					pGblInfo->GkeyReady = TRUE;
+ 
+ 					//check AP's RSNIE and set Group Key Chiper
+ 					if (decrypted_data[7] == _TKIP_PRIVACY_)
+@@ -3372,8 +3375,6 @@
+ 	else if (Message_KeyType(pStaInfo->EapolKeyMsgRecvd) == type_Group) {
+ 
+ 		unsigned char decrypted_data[128];
+-		unsigned char GTK_KDE_OUI[] = { 0x00, 0x0F, 0xAC, 0x01 };
+-		unsigned char *pGTK_KDE;
+ 		unsigned char keyID;
+ 
+ 		//---- Receive 1st message of 2-way handshake ----
+@@ -3412,15 +3413,10 @@
+ 		if ((pStaInfo->RSNEnabled & PSK_WPA2) && (Message_DescType(pStaInfo->EapolKeyMsgRecvd) == desc_type_WPA2))
+ 		{
+ 			memcpy(decrypted_data, pGblInfo->GTK[keyID], Message_KeyDataLength(pStaInfo->EapolKeyMsgRecvd));
+-			pGTK_KDE = decrypted_data;
+-			if ( *pGTK_KDE == WPA_ELEMENT_ID && !memcmp((pGTK_KDE+2), GTK_KDE_OUI, sizeof(GTK_KDE_OUI)))
+-			{
+-				// GTK Key Data Encapsulation Format
+-				unsigned char gtk_len = (unsigned char)*(pGTK_KDE+1) - 6;
+-				if (gtk_len > GTK_LEN) return;
+-				keyID = (unsigned char)*(pGTK_KDE+6) & 0x03;
+-				pGblInfo->GN = keyID;
+-				memcpy(pGblInfo->GTK[keyID], (pGTK_KDE+8), gtk_len);
++			if (!FindGTK(pGblInfo, decrypted_data, Message_KeyDataLength(pStaInfo->EapolKeyMsgRecvd) -
++					(Message_KeyDescVer(pStaInfo->EapolKeyMsgRecvd) == key_desc_ver1 ? 0 : 8))) {
++				DEBUG_ERR("client mode 2-1: no group key\n");
++				return;
+ 			}
+ 		}
+ 		else

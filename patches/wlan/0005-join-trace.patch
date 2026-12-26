@@ -1,0 +1,39 @@
+--- a/8192cd_debug.h
++++ b/8192cd_debug.h
+@@ -310,8 +310,13 @@
+ 
+ 
+ #ifdef __GNUC__
++#ifdef WLAN_TRACE		/* see Makefile */
++#define DEBUG_ERR(fmt, args...) panic_printk(fmt, ## args)
++#define DEBUG_INFO(fmt, args...) panic_printk(fmt, ## args)
++#else
+ #define DEBUG_ERR(fmt, args...) {}
+ #define DEBUG_INFO(fmt, args...) {}
++#endif
+ #define DEBUG_TRACE {}
+ #define DEBUG_WARN(fmt, args...) {}
+ 
+--- a/8192cd_psk.c
++++ b/8192cd_psk.c
+@@ -2542,6 +2542,7 @@
+ 	rtl_atomic_dec(&priv->rtl_tx_skb_cnt);
+ #endif
+ 
++	DEBUG_INFO("%s: send EAPOL %d bytes, resend %d\n", priv->dev->name, (int)EAPOLMsgSend.Length, resend);
+ 	if (rtl8192cd_start_xmit(pskb, priv->dev))
+ 		rtl_kfree_skb(priv, pskb, _SKB_TX_);
+ 
+--- a/Makefile
++++ b/Makefile
+@@ -331,3 +331,10 @@
+ # No MIPS16 functions: the module loader does not set the address bit that switches the CPU to 16-bit mode, so calls
+ # through pointers would run them as 32-bit code
+ EXTRA_CFLAGS += -Dmips16=nomips16
++
++# "make WLAN_TRACE=1": log every join and handshake step (no keys) to the kernel log
++ifdef WLAN_TRACE
++CFLAGS_8192cd_psk.o += -DWLAN_TRACE
++CFLAGS_8192cd_sme.o += -DWLAN_TRACE
++CFLAGS_8192cd_tx.o += -DWLAN_TRACE
++endif

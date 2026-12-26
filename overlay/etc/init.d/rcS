@@ -1,0 +1,44 @@
+#!/bin/sh
+# DIR-842 B1 wireless switch: boot script
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc
+mount -t ramfs ramfs /var
+for d in tmp run log lock lib lib/misc ppp system; do mkdir -p /var/$d; done
+exec >/var/log/boot.log 2>&1
+[ -x /bin/dev-once ] && dev-once      # test builds only, as is the next line
+[ -x /bin/dev-deadman ] && dev-deadman &
+
+# 1. Reachable over the LAN ports at a fixed address, using nothing that could fail. Keep this first.
+ifconfig lo 127.0.0.1
+brctl addbr br0; brctl setfd br0 0; brctl stp br0 off
+# The kernel starts with every LAN port as an interface of its own (eth0, eth2, eth3, eth4): put them all in eth0
+echo 0 > /proc/rtk_vlan_support
+# Factory addresses now: taking a port down again while its link comes up leaves it unable to send
+for i in 0 1; do m=`unit-mac $i` && ifconfig eth$i hw ether $m; done
+ifconfig eth0 up; ifconfig eth1 up
+brctl addif br0 eth0; ifconfig br0 up
+# On an alias, because DHCP owns the address of br0 itself
+ifconfig br0:0 192.168.168.2 netmask 255.255.255.0 || ifconfig eth0 192.168.168.2 netmask 255.255.255.0 up
+
+# 2. The rest of the system
+mount -t sysfs sysfs /sys
+mount -t devpts devpts /dev/pts
+mount -t jffs2 /dev/mtdblock2 /flash
+echo "root:x:0:0:root:/:/bin/sh" > /var/tmp/passwd
+echo "root:x:0:" > /var/tmp/group
+echo "127.0.0.1 localhost" > /var/tmp/hosts
+: > /var/tmp/resolv.conf
+cat /flash/seed > /dev/urandom 2>/dev/null; dd if=/dev/urandom of=/flash/seed bs=512 count=1 2>/dev/null     # better random numbers
+# If the previous run crashed or got stuck, its last messages are still in memory
+grep -q -e "Kernel panic" -e "heartbeat lost" -e "\[#1\]" /proc/lastlog && cat /proc/lastlog > /flash/crash.log
+[ -x /bin/dev-shell ] && dev-shell &
+[ -x /bin/dev-diag ] && dev-diag &
+
+# 3. Real network setup, then Wi-Fi
+net-up lan
+net-up mgmt
+ssh-up
+wlan-guard &
+# Restart by itself if programs stop running (kernel patch 0003-heartbeat)
+while echo 60 > /proc/heartbeat; do sleep 15; done &
+cmp -s /var/log/boot.log /flash/boot.log || cp /var/log/boot.log /flash/boot.log

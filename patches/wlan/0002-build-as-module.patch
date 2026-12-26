@@ -1,0 +1,53 @@
+--- a/Makefile
++++ b/Makefile
+@@ -88,7 +88,7 @@
+ endif
+ 
+ obj-$(CONFIG_RTL_WAPI_SUPPORT) += wapi_wai.o wapiCrypto.o
+-obj-$(CONFIG_RTL8192CD) += rtl8192cd.o
++obj-m += rtl8192cd.o
+ 
+ ifeq ($(CONFIG_RTL_88E_SUPPORT),y)
+ 	rtl8192cd-objs += HalPwrSeqCmd.o\
+@@ -322,4 +322,12 @@
+ $(obj)/TXPWR_92D.h: $(TXPWR_LMT_TXT_92D) FORCE 		 
+ 	@echo $(TXPWR_LMT_FNAME_92D) > $(obj)/tmp_TXPWR
+ 	$(obj)/tplmt2h.pl < $(obj)/tmp_TXPWR > $@
+-	rm -f $(obj)/tmp_TXPWR	
++	rm -f $(obj)/tmp_TXPWR
++
++# The kernel reaches these through drivers/net/wlan_glue.c, so give the real ones private names
++EXTRA_CFLAGS += -Dis_rtl8190_priv_buf=rtw_is_priv_buf -Dfree_rtl8190_priv_buf=rtw_free_priv_buf \
++	-Dget_shortcut_dev=rtw_shortcut_dev -Dforce_stop_wlan_hw=rtw_force_stop -I$(srctree)/drivers/net
++
++# No MIPS16 functions: the module loader does not set the address bit that switches the CPU to 16-bit mode, so calls
++# through pointers would run them as 32-bit code
++EXTRA_CFLAGS += -Dmips16=nomips16
+--- a/8192cd_osdep.c
++++ b/8192cd_osdep.c
+@@ -10144,8 +10144,23 @@
+ #if defined(CONFIG_RTL_ULINKER_WLAN_DELAY_INIT)
+ 	/* don't init wlan while kernel startup */
+ #else
+-module_init(rtl8192cd_init);
+-module_exit(rtl8192cd_exit);
++#include "wlan_glue.h"
++extern void force_stop_wlan_hw(void);
++static struct wlan_glue_ops glue_ops = {
++	.is_priv_buf = is_rtl8190_priv_buf,
++	.free_priv_buf = free_rtl8190_priv_buf,
++	.shortcut_dev = get_shortcut_dev,
++	.force_stop = force_stop_wlan_hw,
++};
++
++static int __init rtl8192cd_module_init(void)
++{
++	wlan_glue_register(&glue_ops);
++	return rtl8192cd_init();
++}
++MODULE_LICENSE("GPL");
++/* no module_exit: sk_buffs may still point into the private pool, so unloading is not safe */
++module_init(rtl8192cd_module_init);
+ #endif /* #if defined(CONFIG_RTL_ULINKER_WLAN_DELAY_INIT) */
+ #endif
+ 

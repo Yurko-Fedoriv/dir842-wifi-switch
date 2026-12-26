@@ -1,0 +1,16 @@
+#!/bin/sh
+# wlan-cal IF  copy this unit's factory calibration from flash into the driver
+W=$1; H=HW_`echo $W | tr a-z A-Z`_
+flash all | grep "^$H" > /var/tmp/cal.$W
+v() { grep "^$H$1=" /var/tmp/cal.$W | cut -d= -f2; }
+s() { x=`v $2`; [ -n "$x" ] && iwpriv $W set_mib $1=$x; }
+s pwrlevelCCK_A TX_POWER_CCK_A;           s pwrlevelCCK_B TX_POWER_CCK_B
+s pwrlevelHT40_1S_A TX_POWER_HT40_1S_A;   s pwrlevelHT40_1S_B TX_POWER_HT40_1S_B
+s pwrdiffHT40_2S TX_POWER_DIFF_HT40_2S;   s pwrdiffHT20 TX_POWER_DIFF_HT20;  s pwrdiffOFDM TX_POWER_DIFF_OFDM
+s pwrlevel5GHT40_1S_A TX_POWER_5G_HT40_1S_A; s pwrlevel5GHT40_1S_B TX_POWER_5G_HT40_1S_B
+for c in A B; do
+	for d in 20BW1S_OFDM1T 40BW2S_20BW2S; do s pwrdiff_${d}_$c TX_POWER_DIFF_${d}_$c; done
+	for d in 20BW1S_OFDM1T 40BW2S_20BW2S 80BW1S_160BW1S 80BW2S_160BW2S; do s pwrdiff_5G_${d}_$c TX_POWER_DIFF_5G_${d}_$c; done
+done
+s xcap 11N_XCAP; s ther 11N_THER; s tssi1 11N_TSSI1; s tssi2 11N_TSSI2; s trswitch 11N_TRSWITCH
+rm -f /var/tmp/cal.$W

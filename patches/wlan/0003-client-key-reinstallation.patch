@@ -1,0 +1,109 @@
+--- a/8192cd_psk.h
++++ b/8192cd_psk.h
+@@ -252,6 +252,9 @@
+ 	int					clientHndshkDone;
+ 	int 				clientGkeyUpdate;
+ 	LARGE_INTEGER		clientMICReportReplayCounter;
++	// client: keys already given to the radio in this association (cleared by reset_sta_info)
++	int					clientTkSet, clientGtkSet[NumGroupKey];
++	unsigned char		clientTk[32], clientGtk[NumGroupKey][GTK_LEN];
+ } WPA_STA_INFO;
+ #endif
+ 
+--- a/8192cd_psk.c
++++ b/8192cd_psk.c
+@@ -3109,6 +3109,37 @@
+ }
+ 
+ #ifdef CLIENT_MODE
++/*
++ * Key reinstallation (KRACK, CVE-2017-13077, 13078, 13080): a repeated handshake message carries a key that is already in
++ * use. Installing it again would restart its packet number, so give each key to the radio once per association.
++ */
++static void ClientInstallPTK(struct rtl8192cd_priv *priv, struct stat_info *pstat)
++{
++	WPA_STA_INFO *pStaInfo = pstat->wpa_sta_info;
++	unsigned char *tk = pStaInfo->PTK + PTK_LEN_EAPOLMIC + PTK_LEN_EAPOLENC;
++	int len = (pStaInfo->UnicastCipher == DOT11_ENC_TKIP) ? 32 : 16;
++
++	if (pStaInfo->clientTkSet && !memcmp(pStaInfo->clientTk, tk, len))
++		return;
++	memcpy(pStaInfo->clientTk, tk, len);
++	pStaInfo->clientTkSet = 1;
++	ToDrv_SetPTK(priv, pstat);
++}
++
++static void ClientInstallGTK(struct rtl8192cd_priv *priv, struct stat_info *pstat)
++{
++	WPA_GLOBAL_INFO *pGblInfo = priv->wpa_global_info;
++	WPA_STA_INFO *pStaInfo = pstat->wpa_sta_info;
++	int id = pGblInfo->GN & 3;
++	int len = (pGblInfo->MulticastCipher == DOT11_ENC_TKIP) ? 32 : 16;
++
++	if (pStaInfo->clientGtkSet[id] && !memcmp(pStaInfo->clientGtk[id], pGblInfo->GTK[id], len))
++		return;
++	memcpy(pStaInfo->clientGtk[id], pGblInfo->GTK[id], len);
++	pStaInfo->clientGtkSet[id] = 1;
++	ToDrv_SetGTK(priv);
++}
++
+ static void ClientEAPOLKeyRecvd(struct rtl8192cd_priv *priv, struct stat_info *pstat)
+ {
+ 	WPA_GLOBAL_INFO *pGblInfo = priv->wpa_global_info;
+@@ -3262,6 +3293,8 @@
+ 
+ 				keyDataLength = Message_KeyDataLength(pStaInfo->EapolKeyMsgRecvd);
+ 				pKeyData = pStaInfo->EapolKeyMsgRecvd.Octet + KeyDataPos;
++				if (keyDataLength > sizeof(decrypted_data))
++					return;
+ 
+ 				if(!DecWPA2KeyData(pStaInfo, pKeyData, keyDataLength, pStaInfo->PTK + PTK_LEN_EAPOLMIC, PTK_LEN_EAPOLENC
+ 				, decrypted_data))
+@@ -3293,6 +3326,7 @@
+ 						{
+ 							// GTK Key Data Encapsulation Format
+ 							unsigned char gtk_len = (unsigned char)*(pGTK_KDE+1) - 6;
++							if (gtk_len > GTK_LEN) return;
+ 							unsigned char keyID = (unsigned char)*(pGTK_KDE+6) & 0x03;
+ 							pGblInfo->GN = keyID;
+ 							memcpy(pGblInfo->GTK[keyID], (pGTK_KDE+8), gtk_len);
+@@ -3327,10 +3361,10 @@
+ 
+ 			if (toSetKey)
+ 			{
+-				ToDrv_SetGTK(priv);
++				ClientInstallGTK(priv, pstat);
+ 				toSetKey = 0;
+ 			}
+-			ToDrv_SetPTK(priv, pstat);
++			ClientInstallPTK(priv, pstat);
+ 			ToDrv_SetPort(priv, pstat, DOT11_PortStatus_Authorized);
+ 		}
+ 	}
+@@ -3362,6 +3396,9 @@
+ #endif
+ 			return;
+ 		}
++		else if (Message_KeyDataLength(pStaInfo->EapolKeyMsgRecvd) >
++			(NumGroupKey - (Message_KeyIndex(pStaInfo->EapolKeyMsgRecvd))) * GTK_LEN)	// the macro has no outer parentheses
++			return;
+ 		else if(!DecGTK(pStaInfo->EAPOLMsgRecvd, pStaInfo->PTK + PTK_LEN_EAPOLMIC, PTK_LEN_EAPOLENC,
+ 			((pGblInfo->MulticastCipher == DOT11_ENC_TKIP) ? 32:16),
+ 			pGblInfo->GTK[Message_KeyIndex(pStaInfo->EapolKeyMsgRecvd)]))
+@@ -3379,6 +3416,7 @@
+ 			{
+ 				// GTK Key Data Encapsulation Format
+ 				unsigned char gtk_len = (unsigned char)*(pGTK_KDE+1) - 6;
++				if (gtk_len > GTK_LEN) return;
+ 				keyID = (unsigned char)*(pGTK_KDE+6) & 0x03;
+ 				pGblInfo->GN = keyID;
+ 				memcpy(pGblInfo->GTK[keyID], (pGTK_KDE+8), gtk_len);
+@@ -3395,7 +3433,7 @@
+ 		pStaInfo->CurrentReplayCounter.field.LowPart = recievedRC.field.LowPart;
+ 		pStaInfo->clientGkeyUpdate = 1;
+ 
+-		ToDrv_SetGTK(priv);
++		ClientInstallGTK(priv, pstat);
+ 		ClientSendEAPOL(priv, pstat, 0); // send msg 2-1
+ 	}
+ 	else

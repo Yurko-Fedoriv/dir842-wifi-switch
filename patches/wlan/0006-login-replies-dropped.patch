@@ -1,0 +1,14 @@
+--- a/8192cd_tx.c
++++ b/8192cd_tx.c
+@@ -6687,7 +6687,10 @@
+     }
+ 
+ #if defined(CONFIG_RTL_CUSTOM_PASSTHRU)
+-	if (dev==wlan_device[passThruWanIdx].priv->pWlanDev ||skb->dev==wlan_device[passThruWanIdx].priv->pWlanDev)
++	/* pWlanDev is only created by rtl_wlan_customPassthru_init(), which nobody calls. Without the first test this drops
++	   every packet the driver makes itself (skb->dev is NULL as well), above all the replies of the WPA handshake */
++	if (wlan_device[passThruWanIdx].priv->pWlanDev &&
++		(dev==wlan_device[passThruWanIdx].priv->pWlanDev ||skb->dev==wlan_device[passThruWanIdx].priv->pWlanDev))
+ 	{
+ #ifdef __ECOS
+ 		if (SUCCESS==rtl_isWlanPassthruFrame(skb->data))
